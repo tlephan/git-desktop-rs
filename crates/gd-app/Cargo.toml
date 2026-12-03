@@ -1,0 +1,24 @@
+[package]
+name = "gd-app"
+description = "git-desktop-rs: a native Rust rewrite of GitHub Desktop (local git client)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "git-desktop"
+path = "src/main.rs"
+
+[dependencies]
+gd-models.workspace = true
+gd-git.workspace = true
+gd-core.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+syntect.workspace = true
+image.workspace = true
+rfd.workspace = true
+log.workspace = true
+env_logger.workspace = true
+chrono.workspace = true

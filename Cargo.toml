@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gd-models",
+    "crates/gd-git",
+    "crates/gd-core",
+    "crates/gd-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.95"
+description = "A native Rust rewrite of GitHub Desktop (local git client)"
+
+[workspace.dependencies]
+gd-models = { path = "crates/gd-models" }
+gd-git = { path = "crates/gd-git" }
+gd-core = { path = "crates/gd-core" }
+
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+log = "0.4.35"
+env_logger = "0.11.12"
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+crossbeam-channel = "0.5.17"
+dirs = "7.0.0"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+notify = "9.0.0"
+open = "5.4.5"
+rfd = "0.18.0"
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "persistence", "wayland", "x11"] }
+egui = "0.38.0"
+egui_extras = { version = "0.38.0", default-features = false, features = ["image", "svg"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
+tempfile = "3.27.0"
+trash = "5.4.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2

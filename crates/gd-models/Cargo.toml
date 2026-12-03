@@ -1,0 +1,11 @@
+[package]
+name = "gd-models"
+description = "Domain models for git-desktop-rs (port of GitHub Desktop app/src/models)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+regex.workspace = true
+chrono.workspace = true

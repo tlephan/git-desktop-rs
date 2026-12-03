@@ -1,0 +1,18 @@
+[package]
+name = "gd-git"
+description = "Git layer for git-desktop-rs (port of GitHub Desktop app/src/lib/git)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gd-models.workspace = true
+regex.workspace = true
+log.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+trash.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

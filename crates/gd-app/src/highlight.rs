@@ -1,0 +1,108 @@
+//! Syntax highlighting of diff lines. Port of
+//! `app/src/lib/highlighter` (Desktop runs CodeMirror modes in a worker; we
+//! use syntect and cache results per diff).
+
+use egui::Color32;
+use gd_models::{DiffLineType, TextDiff};
+use std::collections::HashMap;
+use std::sync::Arc;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{Theme, ThemeSet};
+use syntect::parsing::SyntaxSet;
+
+/// Highlighted segments of one line: (color, text).
+pub type Segments = Vec<(Color32, String)>;
+
+/// Highlight results for each line index of a diff (`None` = plain).
+pub type DiffHighlights = Arc<Vec<Option<Segments>>>;
+
+/// Don't highlight huge diffs; it isn't worth the time.
+const MAX_HIGHLIGHT_LINES: usize = 20_000;
+
+pub struct Highlighter {
+    syntaxes: SyntaxSet,
+    light: Theme,
+    dark: Theme,
+    cache: HashMap<(String, bool), DiffHighlights>,
+}
+
+impl Highlighter {
+    pub fn new() -> Self {
+        let syntaxes = SyntaxSet::load_defaults_newlines();
+        let mut themes = ThemeSet::load_defaults();
+        let light = themes.themes.remove("InspiredGitHub").unwrap_or_default();
+        let dark = themes.themes.remove("base16-ocean.dark").unwrap_or_default();
+        Self {
+            syntaxes,
+            light,
+            dark,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Highlights for `diff` of `path`. `key` identifies the diff content.
+    pub fn highlight(&mut self, key: &str, path: &str, diff: &TextDiff, dark: bool) -> Option<DiffHighlights> {
+        if let Some(h) = self.cache.get(&(key.to_string(), dark)) {
+            return Some(h.clone());
+        }
+        if diff.hunks.iter().map(|h| h.lines.len()).sum::<usize>() > MAX_HIGHLIGHT_LINES {
+            return None;
+        }
+        let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let file_name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let syntax = self
+            .syntaxes
+            .find_syntax_by_extension(ext)
+            .or_else(|| self.syntaxes.find_syntax_by_extension(file_name))
+            .or_else(|| match ext {
+                "ts" | "tsx" | "mjs" | "cjs" | "jsx" => self.syntaxes.find_syntax_by_extension("js"),
+                "toml" | "cfg" | "conf" | "ini" => self.syntaxes.find_syntax_by_extension("ini").or_else(|| self.syntaxes.find_syntax_by_name("YAML")),
+                "kt" | "kts" => self.syntaxes.find_syntax_by_extension("java"),
+                "vue" | "svelte" => self.syntaxes.find_syntax_by_extension("html"),
+                "scss" | "less" => self.syntaxes.find_syntax_by_extension("css"),
+                _ => None,
+            })?;
+        if syntax.name == "Plain Text" {
+            return None;
+        }
+        let theme = if dark { &self.dark } else { &self.light };
+        // Two passes over the diff: one for the old side (context + deleted
+        // lines), one for the new side (context + added lines), so each
+        // side's lexer state follows a coherent file.
+        let mut old = HighlightLines::new(syntax, theme);
+        let mut new = HighlightLines::new(syntax, theme);
+        let mut out: Vec<Option<Segments>> = Vec::with_capacity(diff.line_count());
+        for hunk in &diff.hunks {
+            for line in &hunk.lines {
+                let content = format!("{}\n", line.content());
+                let seg = match line.line_type {
+                    DiffLineType::Hunk => None,
+                    DiffLineType::Context => {
+                        let _ = old.highlight_line(&content, &self.syntaxes);
+                        new.highlight_line(&content, &self.syntaxes).ok().map(to_segments)
+                    }
+                    DiffLineType::Add => new.highlight_line(&content, &self.syntaxes).ok().map(to_segments),
+                    DiffLineType::Delete => old.highlight_line(&content, &self.syntaxes).ok().map(to_segments),
+                };
+                out.push(seg);
+            }
+        }
+        let result: DiffHighlights = Arc::new(out);
+        if self.cache.len() > 64 {
+            self.cache.clear();
+        }
+        self.cache.insert((key.to_string(), dark), result.clone());
+        Some(result)
+    }
+}
+
+fn to_segments(ranges: Vec<(syntect::highlighting::Style, &str)>) -> Segments {
+    ranges
+        .into_iter()
+        .map(|(style, text)| {
+            let c = style.foreground;
+            (Color32::from_rgb(c.r, c.g, c.b), text.trim_end_matches(['\n', '\r']).to_string())
+        })
+        .filter(|(_, t)| !t.is_empty())
+        .collect()
+}

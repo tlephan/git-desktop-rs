@@ -1,0 +1,2476 @@
+//! The application store. Port of `lib/stores/app-store.ts`,
+//! `git-store.ts`, `repositories-store.ts` and the action surface of
+//! `ui/dispatcher/dispatcher.ts`.
+//!
+//! The store lives on the UI thread. Actions enqueue jobs on per-repository
+//! worker threads; jobs return `Update` closures which are applied in
+//! [`AppStore::process_updates`].
+
+use crate::integrations::{self, FoundEditor, FoundShell};
+use crate::persist::{data_dir, Persistence, RepositoriesFile, SessionFile};
+use crate::repo_state::*;
+use crate::watcher::RepoWatcher;
+use crate::worker::{spawn_detached, spawn_worker, Job, Queue, Update, Waker};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use gd_git::log::ChangesetData;
+use gd_git::network::{NetworkOptions, PushOptions};
+use gd_git::progress::ProgressSink;
+use gd_git::status::StatusResult;
+use gd_git::{Credentials, GitError, Repo, RepositoryType};
+use gd_models::*;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Number of commits loaded per history page.
+pub const COMMIT_BATCH_SIZE: usize = 100;
+
+/// A network action that can be retried after the user provides credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryAction {
+    Fetch,
+    Pull,
+    Push { force: bool },
+    Clone { url: String, path: PathBuf },
+}
+
+/// Something the UI must show to the user (modal popups requested by the
+/// store). Port of the store-initiated `PopupType`s.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    Error { title: String, message: String },
+    /// A multi-commit operation hit conflicts; show the conflicts dialog.
+    ConflictsFound { repo_id: u64 },
+    /// Checkout failed because local changes would be overwritten.
+    LocalChangesOverwritten { repo_id: u64, branch: Branch },
+    /// The remote has commits we don't have.
+    PushNeedsPull { repo_id: u64 },
+    /// HTTPS authentication failed; ask for username/password.
+    AuthenticationRequired { repo_id: Option<u64>, host: String, retry: RetryAction },
+    /// The folder the user tried to add isn't a git repository.
+    NotARepository { path: PathBuf },
+    /// The repository is owned by someone else.
+    UnsafeRepository { path: String },
+    /// A stash already exists for the branch being stashed.
+    OverwriteStash { repo_id: u64 },
+    /// `git worktree remove` failed; offer to force it. Port of
+    /// `PopupType.DeleteWorktreeFailed`.
+    DeleteWorktreeFailed { repo_id: u64, path: PathBuf, error: String, checkout: Option<DeferredCheckout> },
+}
+
+/// A checkout to run once the worktree holding its branch has been removed.
+/// Port of `IDeferredCheckout`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeferredCheckout {
+    pub branch: Branch,
+    pub strategy: UncommittedChangesStrategy,
+}
+
+/// A short-lived informational message.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub message: String,
+    pub created: Instant,
+    pub is_error: bool,
+}
+
+/// A repository being cloned.
+#[derive(Debug, Clone)]
+pub struct CloningRepository {
+    pub id: u64,
+    pub url: String,
+    pub path: PathBuf,
+    pub progress: Option<Progress>,
+}
+
+/// Options for "Create a new repository".
+#[derive(Debug, Clone, Default)]
+pub struct CreateRepositoryOptions {
+    pub name: String,
+    pub parent_dir: PathBuf,
+    pub description: String,
+    pub readme: bool,
+    pub gitignore_template: Option<String>,
+    pub license: Option<String>,
+}
+
+pub struct AppStore {
+    pub repositories: Vec<Repository>,
+    next_repo_id: u64,
+    pub selected_repository: Option<u64>,
+    pub repo_states: HashMap<u64, RepositoryState>,
+    pub preferences: Preferences,
+    pub session: SessionFile,
+    pub cloning: Vec<CloningRepository>,
+    pub notices: VecDeque<Notice>,
+    pub toasts: Vec<Toast>,
+    pub editors: Vec<FoundEditor>,
+    pub shells: Vec<FoundShell>,
+    pub git_version: Option<String>,
+    pub global_identity: gd_git::config::Identity,
+    /// Credentials entered by the user this session, keyed by host.
+    credentials: HashMap<String, Credentials>,
+    persistence: Persistence,
+    updates_tx: Sender<Update>,
+    updates_rx: Receiver<Update>,
+    workers: HashMap<(u64, Queue), Sender<Job>>,
+    waker: Waker,
+    watcher: Option<RepoWatcher>,
+    last_watch_refresh: Instant,
+    last_background_check: Instant,
+    /// Bumped when a repository record starts pointing at another working
+    /// directory (worktree switch, relocation); results of jobs started
+    /// before that are dropped instead of overwriting the new state.
+    generations: HashMap<u64, u64>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A unique key for a loaded diff: `<base>#<generation>`. The generation
+/// changes on every load so caches keyed on it (syntax highlighting) never
+/// show stale content.
+fn diff_key(base: &str) -> String {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!("{base}#{}", GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+fn err_string(e: &gd_git::Error) -> String {
+    e.to_string()
+}
+
+impl AppStore {
+    /// Load persisted state. `waker` is called from background threads when
+    /// updates are ready (it should request a UI repaint).
+    pub fn new(waker: Waker) -> Self {
+        let persistence = Persistence::new(data_dir());
+        let repos: RepositoriesFile = persistence.load_repositories();
+        let preferences = persistence.load_preferences();
+        let session = persistence.load_session();
+        let (updates_tx, updates_rx) = unbounded();
+        let next_repo_id = repos.next_id.max(repos.repositories.iter().map(|r| r.id + 1).max().unwrap_or(1));
+        let mut store = Self {
+            repositories: repos.repositories,
+            next_repo_id,
+            selected_repository: None,
+            repo_states: HashMap::new(),
+            preferences,
+            session,
+            cloning: Vec::new(),
+            notices: VecDeque::new(),
+            toasts: Vec::new(),
+            editors: Vec::new(),
+            shells: Vec::new(),
+            git_version: None,
+            global_identity: Default::default(),
+            credentials: HashMap::new(),
+            persistence,
+            updates_tx,
+            updates_rx,
+            workers: HashMap::new(),
+            waker,
+            watcher: None,
+            last_watch_refresh: Instant::now(),
+            last_background_check: Instant::now(),
+            generations: HashMap::new(),
+        };
+        store.detect_environment();
+        let selected = repos.selected.filter(|id| store.repositories.iter().any(|r| r.id == *id)).or_else(|| store.repositories.first().map(|r| r.id));
+        if let Some(id) = selected {
+            store.select_repository(id);
+        }
+        store
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        self.persistence.dir()
+    }
+
+    // -----------------------------------------------------------------------
+    // Plumbing
+    // -----------------------------------------------------------------------
+
+    fn worker(&mut self, repo_id: u64, queue: Queue) -> Sender<Job> {
+        let tx = self.updates_tx.clone();
+        let waker = self.waker.clone();
+        self.workers
+            .entry((repo_id, queue))
+            .or_insert_with(|| spawn_worker(format!("repo-{repo_id}-{queue:?}"), tx, waker))
+            .clone()
+    }
+
+    fn run(&mut self, repo_id: u64, queue: Queue, job: impl FnOnce() -> Update + Send + 'static) {
+        let w = self.worker(repo_id, queue);
+        let gen = self.generation(repo_id);
+        let _ = w.send(Box::new(move || {
+            let update = job();
+            Box::new(move |s: &mut AppStore| {
+                if s.generation(repo_id) == gen {
+                    update(s);
+                }
+            }) as Update
+        }));
+    }
+
+    fn generation(&self, repo_id: u64) -> u64 {
+        self.generations.get(&repo_id).copied().unwrap_or(0)
+    }
+
+    /// The record now points at a different working directory: drop the old
+    /// state, workers and in-flight results.
+    fn reset_repository_state(&mut self, id: u64) {
+        *self.generations.entry(id).or_insert(0) += 1;
+        let section = self.repo_states.get(&id).map(|s| s.section).unwrap_or_default();
+        let last_fetched = self.repo_states.get(&id).and_then(|s| s.last_fetched);
+        self.repo_states.insert(
+            id,
+            RepositoryState {
+                section,
+                last_fetched,
+                ..Default::default()
+            },
+        );
+        self.workers.remove(&(id, Queue::Read));
+        self.workers.remove(&(id, Queue::Write));
+        if self.selected_repository == Some(id) {
+            self.watcher = None;
+        }
+    }
+
+    fn run_detached(&self, job: impl FnOnce() -> Update + Send + 'static) {
+        spawn_detached(Box::new(job), self.updates_tx.clone(), self.waker.clone());
+    }
+
+    /// A progress sink for a repository operation.
+    fn progress_sink(&self, repo_id: u64) -> Arc<ProgressSink> {
+        let tx = self.updates_tx.clone();
+        let waker = self.waker.clone();
+        Arc::new(move |p: Progress| {
+            let _ = tx.send(Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&repo_id) {
+                    if let Some(op) = st.operation.as_mut() {
+                        if p.value >= 0.0 {
+                            op.progress = Some(p);
+                        } else if let Some(existing) = op.progress.as_mut() {
+                            existing.description = p.description;
+                        } else {
+                            op.progress = Some(Progress { value: 0.0, ..p });
+                        }
+                    }
+                }
+            }));
+            waker();
+        })
+    }
+
+    /// Apply pending background results. Call once per frame.
+    pub fn process_updates(&mut self) -> bool {
+        let mut any = false;
+        while let Ok(update) = self.updates_rx.try_recv() {
+            update(self);
+            any = true;
+        }
+        self.toasts.retain(|t| t.created.elapsed() < Duration::from_secs(6));
+        any
+    }
+
+    /// Periodic housekeeping: file watcher refreshes and background fetch.
+    pub fn tick(&mut self) {
+        if let (Some(w), Some(id)) = (&self.watcher, self.selected_repository) {
+            if self.last_watch_refresh.elapsed() > Duration::from_millis(1200) && w.take_dirty() {
+                self.last_watch_refresh = Instant::now();
+                self.refresh_status(id);
+            }
+        }
+        if self.last_background_check.elapsed() > Duration::from_secs(60) {
+            self.last_background_check = Instant::now();
+            let interval = self.preferences.background_fetch_interval_minutes;
+            if let (Some(id), true) = (self.selected_repository, interval > 0) {
+                let due = self
+                    .repo_states
+                    .get(&id)
+                    .map(|s| {
+                        !s.is_busy()
+                            && !s.remotes.is_empty()
+                            && s.last_fetched
+                                .map(|t| t.elapsed().map(|e| e > Duration::from_secs(interval * 60)).unwrap_or(true))
+                                .unwrap_or(true)
+                    })
+                    .unwrap_or(false);
+                if due {
+                    self.fetch(id, FetchType::BackgroundTask);
+                }
+            }
+        }
+    }
+
+    pub fn push_error(&mut self, title: &str, message: &str) {
+        self.notices.push_back(Notice::Error {
+            title: title.into(),
+            message: message.into(),
+        });
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>) {
+        self.toasts.push(Toast {
+            message: message.into(),
+            created: Instant::now(),
+            is_error: false,
+        });
+    }
+
+    fn save_repositories(&self) {
+        self.persistence.save_repositories(&RepositoriesFile {
+            next_id: self.next_repo_id,
+            repositories: self.repositories.clone(),
+            selected: self.selected_repository,
+        });
+    }
+
+    pub fn save_preferences(&self) {
+        self.persistence.save_preferences(&self.preferences);
+    }
+
+    fn save_session(&self) {
+        self.persistence.save_session(&self.session);
+    }
+
+    fn detect_environment(&mut self) {
+        self.run_detached(|| {
+            let version = gd_git::core::git_version().ok();
+            let editors = integrations::find_editors();
+            let shells = integrations::find_shells();
+            let identity = gd_git::config::get_identity(None);
+            Box::new(move |s: &mut AppStore| {
+                s.git_version = version;
+                s.editors = editors;
+                s.shells = shells;
+                s.global_identity = identity;
+            })
+        });
+    }
+
+    pub fn refresh_global_identity(&mut self) {
+        self.run_detached(|| {
+            let identity = gd_git::config::get_identity(None);
+            Box::new(move |s: &mut AppStore| s.global_identity = identity)
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Accessors
+    // -----------------------------------------------------------------------
+
+    pub fn repository(&self, id: u64) -> Option<&Repository> {
+        self.repositories.iter().find(|r| r.id == id)
+    }
+
+    pub fn selected(&self) -> Option<(&Repository, &RepositoryState)> {
+        let id = self.selected_repository?;
+        Some((self.repository(id)?, self.repo_states.get(&id)?))
+    }
+
+    pub fn state(&self, id: u64) -> Option<&RepositoryState> {
+        self.repo_states.get(&id)
+    }
+
+    pub fn state_mut(&mut self, id: u64) -> Option<&mut RepositoryState> {
+        self.repo_states.get_mut(&id)
+    }
+
+    fn handle(&self, id: u64) -> Option<Repo> {
+        self.repo_states.get(&id).and_then(|s| s.repo.clone())
+    }
+
+    fn network_options(&self, id: u64) -> NetworkOptions {
+        let host = self
+            .repo_states
+            .get(&id)
+            .and_then(|s| s.remote.as_ref())
+            .and_then(|r| parse_remote(&r.url))
+            .map(|p| p.hostname);
+        NetworkOptions {
+            credentials: host.and_then(|h| self.credentials.get(&h).cloned()),
+            cancel: None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Repositories
+    // -----------------------------------------------------------------------
+
+    /// Add one or more local repositories. Port of `addRepositories`.
+    pub fn add_repositories(&mut self, paths: Vec<PathBuf>) {
+        self.run_detached(move || {
+            let mut results = Vec::new();
+            for p in paths {
+                let t = gd_git::get_repository_type(&p);
+                results.push((p, t));
+            }
+            Box::new(move |s: &mut AppStore| {
+                let mut last = None;
+                for (path, t) in results {
+                    match t {
+                        Ok(RepositoryType::Regular { top_level }) => {
+                            last = Some(s.add_repository_record(top_level));
+                        }
+                        Ok(RepositoryType::Unsafe { path }) => s.notices.push_back(Notice::UnsafeRepository { path }),
+                        Ok(RepositoryType::Bare) => s.push_error("Cannot add repository", &format!("{} is a bare repository; bare repositories are not supported.", path.display())),
+                        Ok(RepositoryType::Missing) => s.notices.push_back(Notice::NotARepository { path }),
+                        Err(e) => s.push_error("Cannot add repository", &err_string(&e)),
+                    }
+                }
+                if let Some(id) = last {
+                    s.select_repository(id);
+                }
+            })
+        });
+    }
+
+    /// Insert a repository record (or return the existing one with that path).
+    pub fn add_repository_record(&mut self, path: PathBuf) -> u64 {
+        let normalized = path.to_string_lossy().to_lowercase().replace('\\', "/");
+        if let Some(existing) = self
+            .repositories
+            .iter()
+            .find(|r| r.path.to_string_lossy().to_lowercase().replace('\\', "/").trim_end_matches('/') == normalized.trim_end_matches('/'))
+        {
+            return existing.id;
+        }
+        let id = self.next_repo_id;
+        self.next_repo_id += 1;
+        self.repositories.push(Repository::new(id, path));
+        self.save_repositories();
+        id
+    }
+
+    /// Remove a repository from the app, optionally moving it to the trash.
+    pub fn remove_repository(&mut self, id: u64, move_to_trash: bool) {
+        let path = self.repository(id).map(|r| r.path.clone());
+        self.repositories.retain(|r| r.id != id);
+        self.repo_states.remove(&id);
+        self.workers.remove(&(id, Queue::Read));
+        self.workers.remove(&(id, Queue::Write));
+        if self.selected_repository == Some(id) {
+            self.selected_repository = None;
+            self.watcher = None;
+            if let Some(first) = self.repositories.first().map(|r| r.id) {
+                self.select_repository(first);
+            }
+        }
+        self.save_repositories();
+        if move_to_trash {
+            if let Some(p) = path {
+                self.run_detached(move || {
+                    let res = trash::delete(&p);
+                    Box::new(move |s: &mut AppStore| {
+                        if let Err(e) = res {
+                            s.push_error("Could not move repository to trash", &e.to_string());
+                        }
+                    })
+                });
+            }
+        }
+    }
+
+    pub fn set_repository_alias(&mut self, id: u64, alias: Option<String>) {
+        if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
+            r.alias = alias.filter(|a| !a.trim().is_empty());
+        }
+        self.save_repositories();
+    }
+
+    pub fn set_repository_group(&mut self, id: u64, group: Option<String>) {
+        if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
+            r.group = group.filter(|a| !a.trim().is_empty());
+        }
+        self.save_repositories();
+    }
+
+    /// Select a repository and start loading it.
+    pub fn select_repository(&mut self, id: u64) {
+        if self.repository(id).is_none() {
+            return;
+        }
+        self.selected_repository = Some(id);
+        if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
+            r.last_opened = Some(chrono::Utc::now().timestamp_millis());
+        }
+        self.save_repositories();
+        let first_load = !self.repo_states.contains_key(&id);
+        let st = self.repo_states.entry(id).or_default();
+        if first_load {
+            if let Some(ts) = self.session.last_fetched.get(&id) {
+                st.last_fetched = Some(UNIX_EPOCH + Duration::from_secs(*ts));
+            }
+        }
+        self.watcher = None;
+        self.open_repository(id);
+    }
+
+    /// Resolve the repository on disk and do a full refresh.
+    fn open_repository(&mut self, id: u64) {
+        let Some(path) = self.repository(id).map(|r| r.path.clone()) else { return };
+        self.run(id, Queue::Read, move || {
+            let t = gd_git::get_repository_type(&path);
+            let opened = match &t {
+                Ok(RepositoryType::Regular { .. }) => Some(Repo::open(&path)),
+                _ => None,
+            };
+            Box::new(move |s: &mut AppStore| {
+                let missing = !matches!(t, Ok(RepositoryType::Regular { .. }));
+                if let Some(r) = s.repositories.iter_mut().find(|r| r.id == id) {
+                    if r.missing != missing {
+                        r.missing = missing;
+                        s.save_repositories();
+                    }
+                }
+                let Some(st) = s.repo_states.get_mut(&id) else { return };
+                match (t, opened) {
+                    (Ok(RepositoryType::Regular { .. }), Some(Ok(repo))) => {
+                        st.repo = Some(repo.clone());
+                        st.load_state = RepoLoadState::Ready;
+                        if s.selected_repository == Some(id) {
+                            let waker = s.waker.clone();
+                            s.watcher = RepoWatcher::new(&repo.workdir, &repo.git_dir, waker).ok();
+                        }
+                        s.full_refresh(id);
+                        s.load_history(id, false);
+                    }
+                    (Ok(RepositoryType::Unsafe { path }), _) => st.load_state = RepoLoadState::Unsafe(path),
+                    (Ok(RepositoryType::Missing | RepositoryType::Bare), _) => st.load_state = RepoLoadState::Missing,
+                    (_, Some(Err(e))) | (Err(e), _) => st.load_state = RepoLoadState::Error(err_string(&e)),
+                    _ => st.load_state = RepoLoadState::Missing,
+                }
+            })
+        });
+    }
+
+    /// Re-check a missing repository (e.g. after the user restored it).
+    pub fn retry_open_repository(&mut self, id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.load_state = RepoLoadState::Loading;
+        }
+        self.open_repository(id);
+    }
+
+    /// Point a missing repository at a new location.
+    pub fn relocate_repository(&mut self, id: u64, new_path: PathBuf) {
+        if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
+            r.path = new_path;
+            r.missing = false;
+        }
+        self.save_repositories();
+        self.reset_repository_state(id);
+        self.select_repository(id);
+    }
+
+    // -----------------------------------------------------------------------
+    // Worktrees. Port of the worktree parts of `app-store.ts`: a repository
+    // record points at one worktree at a time and switching changes its path.
+    // -----------------------------------------------------------------------
+
+    pub fn refresh_worktrees(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Read, move || {
+            let worktrees = gd_git::misc::list_worktrees(&repo);
+            Box::new(move |s: &mut AppStore| {
+                if let (Ok(w), Some(st)) = (worktrees, s.repo_states.get_mut(&id)) {
+                    st.worktrees = w;
+                }
+            })
+        })
+    }
+
+    /// The worktree the repository currently points at.
+    pub fn current_worktree(&self, id: u64) -> Option<&Worktree> {
+        let st = self.repo_states.get(&id)?;
+        let workdir = &st.repo.as_ref()?.workdir;
+        st.worktrees.iter().find(|w| w.is_at(workdir))
+    }
+
+    fn main_worktree_path(&self, id: u64) -> Option<PathBuf> {
+        let from_list = self.repo_states.get(&id).and_then(|s| s.worktrees.iter().find(|w| w.is_main)).map(|w| PathBuf::from(&w.path));
+        from_list.or_else(|| self.repository(id).and_then(|r| r.main_worktree_path.clone()))
+    }
+
+    /// Point the repository at another of its worktrees. If another
+    /// repository record already has that path, select it instead. Port of
+    /// `_switchWorktree`.
+    pub fn switch_worktree(&mut self, id: u64, path: PathBuf) {
+        if let Some(other) = self.repositories.iter().find(|r| r.id != id && paths_equal(&r.path, &path)).map(|r| r.id) {
+            self.select_repository(other);
+            return;
+        }
+        let main = self.main_worktree_path(id);
+        let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) else { return };
+        if paths_equal(&r.path, &path) {
+            return;
+        }
+        if main.is_some() {
+            r.main_worktree_path = main;
+        }
+        r.path = path;
+        r.missing = false;
+        self.save_repositories();
+        self.reset_repository_state(id);
+        self.select_repository(id);
+    }
+
+    /// Create a worktree and switch to it. `commitish` checks out an existing
+    /// branch or commit; `new_branch` creates a branch (`-b`). Port of
+    /// `_addWorktreeAndSwitch`.
+    pub fn add_worktree(&mut self, id: u64, path: PathBuf, commitish: Option<String>, new_branch: Option<String>) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::add_worktree(&repo, &path, commitish.as_deref(), new_branch.as_deref()).and_then(|_| gd_git::misc::list_worktrees(&repo));
+            Box::new(move |s: &mut AppStore| match res {
+                Ok(worktrees) => {
+                    let created = worktrees.iter().find(|w| w.is_at(&path)).map(|w| PathBuf::from(&w.path));
+                    if let Some(st) = s.repo_states.get_mut(&id) {
+                        st.worktrees = worktrees;
+                    }
+                    match created {
+                        Some(p) => s.switch_worktree(id, p),
+                        None => s.push_error("Could not add worktree", "Failed to find the newly created worktree."),
+                    }
+                }
+                Err(e) => s.push_error("Could not add worktree", &err_string(&e)),
+            })
+        });
+    }
+
+    /// Remove a linked worktree. Deleting the current worktree switches to
+    /// the main worktree first. A worktree whose folder is gone is pruned.
+    /// `checkout` runs once the worktree is gone (its branch was held by it).
+    /// Port of `_deleteWorktree`.
+    pub fn delete_worktree(&mut self, id: u64, path: PathBuf, force: bool, checkout: Option<DeferredCheckout>) {
+        let Some(main) = self.main_worktree_path(id) else {
+            self.push_error("Could not delete worktree", "Could not find the main worktree.");
+            return;
+        };
+        if paths_equal(&main, &path) {
+            self.push_error("Could not delete worktree", "The main worktree cannot be deleted.");
+            return;
+        }
+        let is_current = self.handle(id).map(|r| paths_equal(&r.workdir, &path)).unwrap_or(false);
+        if is_current {
+            self.switch_worktree(id, main.clone());
+        }
+        let main_repo = Repo::assume(&main);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::remove_worktree(&main_repo, &path, force);
+            Box::new(move |s: &mut AppStore| match res {
+                Ok(()) => {
+                    s.toast(format!("Deleted worktree {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    s.refresh_worktrees(id);
+                    if let Some(c) = checkout {
+                        s.checkout_branch(id, c.branch, c.strategy);
+                    }
+                }
+                Err(e) => s.notices.push_back(Notice::DeleteWorktreeFailed {
+                    repo_id: id,
+                    path,
+                    error: err_string(&e),
+                    checkout,
+                }),
+            })
+        });
+    }
+
+    /// Rename a linked worktree (moves its folder). Port of `_moveWorktree`.
+    pub fn rename_worktree(&mut self, id: u64, path: PathBuf, new_name: String) {
+        let Some(main) = self.main_worktree_path(id) else { return };
+        let Some(parent) = path.parent() else { return };
+        let new_path = parent.join(new_name.trim());
+        let is_current = self.handle(id).map(|r| paths_equal(&r.workdir, &path)).unwrap_or(false);
+        if is_current {
+            if self.repo_states.get(&id).map(|s| s.is_busy()).unwrap_or(false) {
+                self.push_error("Could not rename worktree", "The worktree cannot be renamed while an operation is in progress. Please try again once it has finished.");
+                return;
+            }
+            // The file watcher holds the folder open; Windows refuses to
+            // rename it until it's released.
+            self.watcher = None;
+        }
+        let main_repo = Repo::assume(&main);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::move_worktree(&main_repo, &path, &new_path);
+            Box::new(move |s: &mut AppStore| {
+                match res {
+                    Ok(()) if is_current => s.switch_worktree(id, new_path),
+                    Ok(()) => s.refresh_worktrees(id),
+                    Err(e) => {
+                        s.push_error("Could not rename worktree", &err_string(&e));
+                        if is_current {
+                            s.select_repository(id);
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    pub fn trust_repository(&mut self, path: String) {
+        self.run_detached(move || {
+            let res = gd_git::repo::add_safe_directory(&path);
+            Box::new(move |s: &mut AppStore| match res {
+                Ok(()) => {
+                    if let Some(id) = s.selected_repository {
+                        s.retry_open_repository(id);
+                    }
+                }
+                Err(e) => s.push_error("Could not trust repository", &err_string(&e)),
+            })
+        });
+    }
+
+    /// Create a new repository. Port of `CreateRepository.createRepository`.
+    pub fn create_repository(&mut self, opts: CreateRepositoryOptions) {
+        let data_dir = self.data_dir().to_path_buf();
+        let fullname = self.global_identity.name.clone().unwrap_or_default();
+        self.run_detached(move || {
+            let result = (|| -> Result<PathBuf, String> {
+                let path = opts.parent_dir.join(&opts.name);
+                if path.exists() && std::fs::read_dir(&path).map(|mut d| d.next().is_some()).unwrap_or(false) && gd_git::repo::is_git_repository(&path) {
+                    return Err(format!("{} is already a git repository.", path.display()));
+                }
+                let default_branch = gd_git::config::get_default_branch();
+                gd_git::misc::init(&path, &default_branch).map_err(|e| e.to_string())?;
+                let mut wrote_any = false;
+                if opts.readme {
+                    let mut readme = format!("# {}\n", opts.name);
+                    if !opts.description.trim().is_empty() {
+                        readme.push_str(&format!("\n{}\n", opts.description.trim()));
+                    }
+                    std::fs::write(path.join("README.md"), readme).map_err(|e| e.to_string())?;
+                    wrote_any = true;
+                }
+                if let Some(t) = &opts.gitignore_template {
+                    if let Some(text) = crate::templates::gitignore_template_text(&data_dir, t) {
+                        std::fs::write(path.join(".gitignore"), text).map_err(|e| e.to_string())?;
+                        wrote_any = true;
+                    }
+                }
+                if let Some(l) = &opts.license {
+                    if let Some(text) = crate::templates::license_text(l, &fullname) {
+                        std::fs::write(path.join("LICENSE"), text).map_err(|e| e.to_string())?;
+                        wrote_any = true;
+                    }
+                }
+                if !path.join(".gitattributes").exists() {
+                    std::fs::write(path.join(".gitattributes"), crate::templates::DEFAULT_GITATTRIBUTES).map_err(|e| e.to_string())?;
+                    wrote_any = true;
+                }
+                if wrote_any {
+                    let repo = Repo::open(&path).map_err(|e| e.to_string())?;
+                    gd_git::misc::create_initial_commit(&repo, "Initial commit").map_err(|e| e.to_string())?;
+                }
+                Ok(gd_git::repo::strip_verbatim(std::fs::canonicalize(&path).unwrap_or(path)))
+            })();
+            Box::new(move |s: &mut AppStore| match result {
+                Ok(path) => {
+                    let id = s.add_repository_record(path);
+                    s.select_repository(id);
+                }
+                Err(e) => s.push_error("Failed to create repository", &e),
+            })
+        });
+    }
+
+    /// Clone a repository by URL. Port of `CloningRepositoriesStore.clone`.
+    pub fn clone_repository(&mut self, url: String, path: PathBuf) {
+        let clone_id = self.next_repo_id + 10_000 + self.cloning.len() as u64;
+        self.cloning.push(CloningRepository {
+            id: clone_id,
+            url: url.clone(),
+            path: path.clone(),
+            progress: None,
+        });
+        self.session.last_clone_dir = path.parent().map(|p| p.to_path_buf());
+        self.save_session();
+        let host = parse_remote(&url).map(|p| p.hostname);
+        let opts = NetworkOptions {
+            credentials: host.as_ref().and_then(|h| self.credentials.get(h).cloned()),
+            cancel: None,
+        };
+        let tx = self.updates_tx.clone();
+        let waker = self.waker.clone();
+        let sink: Arc<ProgressSink> = Arc::new(move |p: Progress| {
+            let _ = tx.send(Box::new(move |s: &mut AppStore| {
+                if let Some(c) = s.cloning.iter_mut().find(|c| c.id == clone_id) {
+                    if p.value >= 0.0 {
+                        c.progress = Some(p);
+                    }
+                }
+            }));
+            waker();
+        });
+        self.run_detached(move || {
+            let res = gd_git::network::clone(&url, &path, &Default::default(), Some(&*sink), &opts);
+            Box::new(move |s: &mut AppStore| {
+                s.cloning.retain(|c| c.id != clone_id);
+                match res {
+                    Ok(()) => {
+                        let id = s.add_repository_record(path);
+                        s.select_repository(id);
+                        s.session.last_fetched.insert(id, now_secs());
+                        s.save_session();
+                    }
+                    Err(e) => {
+                        if matches!(e.kind(), Some(GitError::HTTPSAuthenticationFailed)) {
+                            s.notices.push_back(Notice::AuthenticationRequired {
+                                repo_id: None,
+                                host: host.unwrap_or_default(),
+                                retry: RetryAction::Clone { url, path },
+                            });
+                        } else {
+                            s.push_error("Clone failed", &err_string(&e));
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    /// Store credentials for a host and retry the failed action.
+    pub fn provide_credentials(&mut self, repo_id: Option<u64>, host: String, creds: Credentials, retry: RetryAction) {
+        self.credentials.insert(host, creds);
+        match (retry, repo_id) {
+            (RetryAction::Clone { url, path }, _) => self.clone_repository(url, path),
+            (RetryAction::Fetch, Some(id)) => self.fetch(id, FetchType::UserInitiatedTask),
+            (RetryAction::Pull, Some(id)) => self.pull(id),
+            (RetryAction::Push { force }, Some(id)) => self.push(id, force),
+            _ => {}
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Refreshing
+    // -----------------------------------------------------------------------
+
+    /// Refresh status, branches, remotes, tip, stash, tags. Port of
+    /// `_refreshRepository`.
+    pub fn full_refresh(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.status_refresh_pending = true;
+        }
+        self.run(id, Queue::Read, move || {
+            let status = gd_git::status::get_status(&repo, true);
+            let branches = gd_git::refs::get_branches(&repo, &[]).unwrap_or_default();
+            let tip = gd_git::refs::get_tip(&repo, &branches).unwrap_or_default();
+            let remotes = gd_git::refs::get_remotes(&repo).unwrap_or_default();
+            let recent = gd_git::refs::get_recent_branches(&repo, 5).unwrap_or_default();
+            let tags = gd_git::refs::get_all_tags(&repo).unwrap_or_default();
+            let stash = match tip.branch() {
+                Some(b) => gd_git::stash::get_last_desktop_stash_entry_for_branch(&repo, &b.name).ok().flatten(),
+                None => None,
+            };
+            let worktrees = gd_git::misc::list_worktrees(&repo).unwrap_or_default();
+            let uses_lfs = gd_git::misc::is_using_lfs(&repo);
+            Box::new(move |s: &mut AppStore| {
+                let preferred = s.repository(id).and_then(|r| r.workflow_preferences.preferred_remote.clone());
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    let remote = gd_git::refs::pick_remote(&remotes, &tip, preferred.as_deref());
+                    st.default_branch = gd_git::refs::find_default_branch(&repo, &branches, remote.as_ref().map(|r| r.name.as_str()));
+                    st.branches = branches;
+                    st.tip = tip;
+                    st.remotes = remotes;
+                    st.remote = remote;
+                    st.recent_branches = recent;
+                    st.tags = tags;
+                    st.worktrees = worktrees;
+                    st.uses_lfs = uses_lfs;
+                    let stash_changed = st.changes.stash_entry.as_ref().map(|e| &e.stash_sha) != stash.as_ref().map(|e| &e.stash_sha);
+                    st.changes.stash_entry = stash;
+                    if stash_changed {
+                        st.changes.stash_files.clear();
+                        if st.changes.selection == ChangesSelection::Stash {
+                            st.changes.selection = ChangesSelection::WorkingDirectory;
+                        }
+                    }
+                }
+                s.apply_status(id, status);
+            })
+        });
+    }
+
+    /// Refresh only `git status` (coalesced).
+    pub fn refresh_status(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        if st.status_refresh_pending {
+            st.status_refresh_requested_again = true;
+            return;
+        }
+        st.status_refresh_pending = true;
+        self.run(id, Queue::Read, move || {
+            let status = gd_git::status::get_status(&repo, true);
+            Box::new(move |s: &mut AppStore| s.apply_status(id, status))
+        });
+    }
+
+    fn apply_status(&mut self, id: u64, status: gd_git::Result<Option<StatusResult>>) {
+        let mut reload_diff = None;
+        let mut again = false;
+        {
+            let Some(st) = self.repo_states.get_mut(&id) else { return };
+            st.status_refresh_pending = false;
+            again = std::mem::take(&mut st.status_refresh_requested_again) || again;
+            match status {
+                Ok(Some(status)) => {
+                    st.status_loaded = true;
+                    // Fast-path tip info from status headers.
+                    if let Tip::Valid { branch } = &mut st.tip {
+                        if let Some(sha) = &status.current_tip {
+                            branch.tip_sha = sha.clone();
+                        }
+                    }
+                    st.ahead_behind = status.branch_ahead_behind;
+                    st.upstream = status.current_upstream_branch.clone();
+
+                    // Preserve the user's include/exclude selection.
+                    let old = std::mem::take(&mut st.changes.working_directory);
+                    let mut files = status.working_directory.files;
+                    for f in files.iter_mut() {
+                        if let Some(prev) = old.find_file_with_id(f.id()) {
+                            f.selection = prev.selection.clone();
+                        }
+                    }
+                    st.changes.working_directory = WorkingDirectoryStatus::from_files(files);
+
+                    // Conflict state.
+                    st.changes.conflict_state = if let Some(rs) = status.rebase_internal_state {
+                        Some(ConflictState::Rebase {
+                            target_branch: rs.target_branch,
+                            original_branch_tip: rs.original_branch_tip,
+                            base_branch_tip: rs.base_branch_tip,
+                        })
+                    } else if status.merge_head_found {
+                        Some(ConflictState::Merge {
+                            current_branch: status.current_branch.clone().unwrap_or_default(),
+                            current_tip: status.current_tip.clone().unwrap_or_default(),
+                            their_branch: st.repo.as_ref().and_then(gd_git::multi::get_merge_their_branch),
+                        })
+                    } else if status.is_cherry_picking_head_found {
+                        Some(ConflictState::CherryPick {
+                            target_branch: status.current_branch.clone(),
+                        })
+                    } else if status.is_reverting_head_found {
+                        Some(ConflictState::Revert)
+                    } else {
+                        None
+                    };
+                    if st.changes.conflict_state.is_none() {
+                        st.changes.manual_resolutions.clear();
+                    }
+
+                    // Drop selections of files that no longer exist.
+                    let wd = &st.changes.working_directory;
+                    st.changes.selected_file_ids.retain(|fid| wd.find_file_with_id(fid).is_some());
+                    if st.changes.selected_file_ids.is_empty() {
+                        if let Some(first) = wd.files.first() {
+                            st.changes.selected_file_ids.push(first.id().to_string());
+                        }
+                    }
+                    if st.changes.selection == ChangesSelection::WorkingDirectory {
+                        reload_diff = st.changes.selected_file().cloned();
+                        if reload_diff.is_none() {
+                            st.changes.diff = None;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    st.load_state = RepoLoadState::Missing;
+                }
+                Err(e) => {
+                    log::error!("status failed: {e}");
+                }
+            }
+        }
+        if let Some(file) = reload_diff {
+            self.load_working_diff(id, file);
+        }
+        if again {
+            self.refresh_status(id);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Changes
+    // -----------------------------------------------------------------------
+
+    pub fn set_section(&mut self, id: u64, section: RepositorySection) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.section = section;
+        }
+        if section == RepositorySection::History {
+            let needs = self.repo_states.get(&id).map(|s| s.history.commits.is_empty() && !s.history.loading).unwrap_or(false);
+            if needs {
+                self.load_history(id, false);
+            }
+        }
+    }
+
+    /// Select files in the changes list; loads the diff for a single selection.
+    pub fn select_changed_files(&mut self, id: u64, ids: Vec<String>) {
+        let file = {
+            let Some(st) = self.repo_states.get_mut(&id) else { return };
+            st.changes.selection = ChangesSelection::WorkingDirectory;
+            st.changes.selected_file_ids = ids;
+            st.changes.selected_file().cloned()
+        };
+        match file {
+            Some(f) => self.load_working_diff(id, f),
+            None => {
+                if let Some(st) = self.repo_states.get_mut(&id) {
+                    st.changes.diff = None;
+                }
+            }
+        }
+    }
+
+    fn load_working_diff(&mut self, id: u64, file: WorkingDirectoryFileChange) {
+        let Some(repo) = self.handle(id) else { return };
+        let hide_ws = self.preferences.hide_whitespace_in_changes_diff;
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.diff_loading = true;
+        }
+        self.run(id, Queue::Read, move || {
+            let res = gd_git::diff::get_working_directory_diff(&repo, &file, hide_ws);
+            Box::new(move |s: &mut AppStore| {
+                let Some(st) = s.repo_states.get_mut(&id) else { return };
+                st.changes.diff_loading = false;
+                if st.changes.selected_file_ids.first().map(|x| x.as_str()) != Some(file.id()) {
+                    return; // stale
+                }
+                match res {
+                    Ok(diff) => {
+                        // Make sure the selection knows which lines are selectable.
+                        if let Some(text) = diff.as_text() {
+                            let selectable = text.selectable_lines();
+                            if let Some(idx) = st.changes.working_directory.find_file_index_by_id(file.id()) {
+                                let f = &mut st.changes.working_directory.files[idx];
+                                f.selection = f.selection.with_selectable_lines(selectable);
+                            }
+                        }
+                        st.changes.diff = Some(LoadedDiff {
+                            key: diff_key(file.id()),
+                            diff,
+                        });
+                    }
+                    Err(e) => {
+                        st.changes.diff = None;
+                        log::error!("diff failed: {e}");
+                    }
+                }
+            })
+        });
+    }
+
+    /// Include/exclude a file from the next commit.
+    pub fn set_file_included(&mut self, id: u64, file_id: &str, include: bool) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            if let Some(idx) = st.changes.working_directory.find_file_index_by_id(file_id) {
+                let f = &mut st.changes.working_directory.files[idx];
+                *f = f.with_include_all(include);
+                st.changes.working_directory.refresh_include_all();
+            }
+        }
+    }
+
+    pub fn set_all_included(&mut self, id: u64, include: bool) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.working_directory = st.changes.working_directory.with_include_all_files(include);
+        }
+    }
+
+    /// Update the line selection of a file (partial commits).
+    pub fn set_file_selection(&mut self, id: u64, file_id: &str, selection: DiffSelection) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            if let Some(idx) = st.changes.working_directory.find_file_index_by_id(file_id) {
+                st.changes.working_directory.files[idx].selection = selection;
+                st.changes.working_directory.refresh_include_all();
+            }
+        }
+    }
+
+    pub fn set_commit_message(&mut self, id: u64, summary: String, description: String) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.commit_summary = summary;
+            st.changes.commit_description = description;
+        }
+    }
+
+    /// Discard changes to files (moving their contents to the trash).
+    pub fn discard_changes(&mut self, id: u64, files: Vec<WorkingDirectoryFileChange>) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::stage::discard_changes(&repo, &files, true);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to discard changes", &err_string(&e));
+                }
+                s.refresh_status(id);
+            })
+        });
+    }
+
+    /// Discard the selected lines of a file.
+    pub fn discard_lines(&mut self, id: u64, path: String, diff: TextDiff, selection: DiffSelection) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::stage::discard_changes_from_selection(&repo, &path, &diff, &selection);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to discard changes", &err_string(&e));
+                }
+                s.refresh_status(id);
+            })
+        });
+    }
+
+    pub fn ignore_path(&mut self, id: u64, path: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::ignore_path(&repo, &path);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to update .gitignore", &err_string(&e));
+                }
+                s.refresh_status(id);
+            })
+        });
+    }
+
+    pub fn ignore_extension(&mut self, id: u64, ext: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::ignore_extension(&repo, &ext);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to update .gitignore", &err_string(&e));
+                }
+                s.refresh_status(id);
+            })
+        });
+    }
+
+    /// Create a commit from the included changes. Port of `_commitIncludedChanges`.
+    pub fn commit(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let sign_off = self.preferences.sign_off_commits;
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        if st.changes.is_committing {
+            return;
+        }
+        let files = st.changes.included_files();
+        let amend = st.changes.amend;
+        let trailers: Vec<Trailer> = if st.changes.show_co_authors {
+            st.changes
+                .co_authors
+                .iter()
+                .map(|a| Trailer {
+                    token: "Co-authored-by".into(),
+                    value: a.to_string(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let context = CommitContext {
+            summary: st.changes.commit_summary.clone(),
+            description: Some(st.changes.commit_description.clone()),
+            amend,
+            trailers,
+        };
+        if context.summary.trim().is_empty() {
+            return;
+        }
+        let in_merge = matches!(st.changes.conflict_state, Some(ConflictState::Merge { .. }));
+        let resolutions = st.changes.manual_resolutions.clone();
+        st.changes.is_committing = true;
+        let message = format_commit_message(&context);
+        self.run(id, Queue::Write, move || {
+            let res = if in_merge {
+                gd_git::stage::create_merge_commit(&repo, &files, &resolutions)
+            } else {
+                gd_git::stage::create_commit(
+                    &repo,
+                    &message,
+                    &files,
+                    &gd_git::stage::CommitOptions {
+                        amend,
+                        sign_off,
+                        allow_empty: amend && files.is_empty(),
+                        ..Default::default()
+                    },
+                )
+            };
+            let commit = res.as_ref().ok().and_then(|_| gd_git::log::get_commit(&repo, "HEAD").ok().flatten());
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.is_committing = false;
+                    match &res {
+                        Ok(_) => {
+                            st.changes.commit_summary.clear();
+                            st.changes.commit_description.clear();
+                            st.changes.amend = false;
+                            st.changes.co_authors.clear();
+                            st.changes.show_co_authors = false;
+                            st.last_commit_undoable = commit;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if let Err(e) = res {
+                    s.push_error("Commit failed", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Start amending the last commit: load its message into the commit box.
+    pub fn start_amend(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Read, move || {
+            let commit = gd_git::log::get_commit(&repo, "HEAD");
+            Box::new(move |s: &mut AppStore| {
+                if let (Some(st), Ok(Some(c))) = (s.repo_states.get_mut(&id), commit) {
+                    st.changes.amend = true;
+                    st.changes.commit_summary = c.summary.clone();
+                    st.changes.commit_description = c.body_no_co_authors.clone();
+                    st.changes.co_authors = c.co_authors.clone();
+                    st.changes.show_co_authors = !c.co_authors.is_empty();
+                    st.section = RepositorySection::Changes;
+                }
+            })
+        });
+    }
+
+    pub fn cancel_amend(&mut self, id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.amend = false;
+            st.changes.commit_summary.clear();
+            st.changes.commit_description.clear();
+        }
+    }
+
+    /// Undo the most recent commit, restoring its message. Port of `_undoCommit`.
+    pub fn undo_commit(&mut self, id: u64, commit: Commit) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::undo_commit(&repo, &commit);
+            Box::new(move |s: &mut AppStore| {
+                match res {
+                    Ok(()) => {
+                        if let Some(st) = s.repo_states.get_mut(&id) {
+                            st.changes.commit_summary = commit.summary.clone();
+                            st.changes.commit_description = commit.body_no_co_authors.clone();
+                            st.changes.co_authors = commit.co_authors.clone();
+                            st.changes.show_co_authors = !commit.co_authors.is_empty();
+                            st.last_commit_undoable = None;
+                            st.section = RepositorySection::Changes;
+                        }
+                    }
+                    Err(e) => s.push_error("Failed to undo commit", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Conflicts
+    // -----------------------------------------------------------------------
+
+    pub fn set_manual_resolution(&mut self, id: u64, path: String, resolution: Option<ManualConflictResolution>) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            match resolution {
+                Some(r) => {
+                    st.changes.manual_resolutions.insert(path, r);
+                }
+                None => {
+                    st.changes.manual_resolutions.remove(&path);
+                }
+            }
+        }
+    }
+
+    /// Complete the in-progress merge/rebase/cherry-pick/revert after the
+    /// user resolved all conflicts.
+    pub fn continue_conflicted_operation(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        let Some(conflict) = st.changes.conflict_state.clone() else { return };
+        let files = st.changes.working_directory.files.clone();
+        let resolutions = st.changes.manual_resolutions.clone();
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Generic);
+        self.run(id, Queue::Write, move || {
+            // Apply manual resolutions first.
+            let mut res: gd_git::Result<OperationResult> = Ok(OperationResult::CompletedWithoutError);
+            for (path, r) in &resolutions {
+                if let Some(f) = files.iter().find(|f| f.path() == path) {
+                    if let Err(e) = gd_git::stage::stage_manual_conflict_resolution(&repo, f, *r) {
+                        res = Err(e);
+                    }
+                }
+            }
+            let others: Vec<WorkingDirectoryFileChange> = files.iter().filter(|f| !resolutions.contains_key(f.path())).cloned().collect();
+            if res.is_ok() {
+                res = match &conflict {
+                    ConflictState::Merge { .. } => gd_git::stage::create_merge_commit(&repo, &others, &HashMap::new()).map(|_| OperationResult::CompletedWithoutError),
+                    ConflictState::Rebase { .. } => gd_git::multi::continue_rebase(&repo, &others, Some(&*sink)),
+                    ConflictState::CherryPick { .. } => gd_git::multi::continue_cherry_pick(&repo, &others),
+                    ConflictState::Revert => gd_git::stage::stage_files(&repo, &others).and_then(|_| {
+                        gd_git::git_with(
+                            ["revert", "--continue"],
+                            &repo.workdir,
+                            "continueRevert",
+                            gd_git::GitOptions {
+                                env: vec![("GIT_EDITOR".into(), ":".into())],
+                                ..Default::default()
+                            },
+                        )
+                        .map(|_| OperationResult::CompletedWithoutError)
+                    }),
+                };
+            }
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(OperationResult::OutstandingFilesNotStaged) => s.push_error("Unresolved conflicts", "There are still unresolved conflicts in the working directory."),
+                    Ok(_) => s.toast(format!("Successfully completed {}", conflict.kind_label())),
+                    Err(e) => s.push_error(&format!("Failed to continue {}", conflict.kind_label()), &err_string(&e)),
+                }
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.manual_resolutions.clear();
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    pub fn abort_conflicted_operation(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(conflict) = self.repo_states.get(&id).and_then(|s| s.changes.conflict_state.clone()) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = match conflict {
+                ConflictState::Merge { .. } => gd_git::multi::abort_merge(&repo),
+                ConflictState::Rebase { .. } => gd_git::multi::abort_rebase(&repo),
+                ConflictState::CherryPick { .. } => gd_git::multi::abort_cherry_pick(&repo),
+                ConflictState::Revert => gd_git::multi::abort_revert(&repo),
+            };
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to abort", &err_string(&e));
+                }
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.manual_resolutions.clear();
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Stash
+    // -----------------------------------------------------------------------
+
+    /// Stash all changes on the current branch. Port of
+    /// `_stashAllChanges`.
+    pub fn stash_changes(&mut self, id: u64, overwrite_existing: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        let Some(branch) = st.current_branch().map(|b| b.name.clone()) else {
+            self.push_error("Cannot stash", "You must be on a branch to stash changes.");
+            return;
+        };
+        if st.changes.stash_entry.is_some() && !overwrite_existing {
+            self.notices.push_back(Notice::OverwriteStash { repo_id: id });
+            return;
+        }
+        let existing = st.changes.stash_entry.as_ref().map(|e| e.stash_sha.clone());
+        let untracked: Vec<WorkingDirectoryFileChange> = st.changes.working_directory.files.iter().filter(|f| f.status().kind == AppFileStatusKind::Untracked).cloned().collect();
+        self.run(id, Queue::Write, move || {
+            let res = (|| {
+                if let Some(sha) = existing {
+                    gd_git::stash::drop_stash_entry(&repo, &sha)?;
+                }
+                gd_git::stash::create_desktop_stash_entry(&repo, &branch, &untracked)
+            })();
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to stash changes", &err_string(&e));
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    /// Restore the stash for the current branch.
+    pub fn pop_stash(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(sha) = self.repo_states.get(&id).and_then(|s| s.changes.stash_entry.as_ref()).map(|e| e.stash_sha.clone()) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::stash::pop_stash_entry(&repo, &sha);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to restore stash", &err_string(&e));
+                }
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.selection = ChangesSelection::WorkingDirectory;
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    pub fn drop_stash(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(sha) = self.repo_states.get(&id).and_then(|s| s.changes.stash_entry.as_ref()).map(|e| e.stash_sha.clone()) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::stash::drop_stash_entry(&repo, &sha);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to discard stash", &err_string(&e));
+                }
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.selection = ChangesSelection::WorkingDirectory;
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    /// Show the stash for the current branch in the changes view.
+    pub fn view_stash(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(sha) = self.repo_states.get(&id).and_then(|s| s.changes.stash_entry.as_ref()).map(|e| e.stash_sha.clone()) else { return };
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.selection = ChangesSelection::Stash;
+            st.changes.diff = None;
+        }
+        self.run(id, Queue::Read, move || {
+            let files = gd_git::stash::get_stashed_files(&repo, &sha);
+            Box::new(move |s: &mut AppStore| {
+                let first = {
+                    let Some(st) = s.repo_states.get_mut(&id) else { return };
+                    match files {
+                        Ok(f) => st.changes.stash_files = f,
+                        Err(e) => log::error!("stash files: {e}"),
+                    }
+                    st.changes.stash_files.first().cloned()
+                };
+                if let Some(f) = first {
+                    s.select_stash_file(id, f);
+                }
+            })
+        });
+    }
+
+    pub fn select_stash_file(&mut self, id: u64, file: CommittedFileChange) {
+        let Some(repo) = self.handle(id) else { return };
+        let key = format!("stash:{}:{}", file.commitish, file.path());
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.changes.selected_stash_file = Some(file.path().to_string());
+            st.changes.diff_loading = true;
+        }
+        self.run(id, Queue::Read, move || {
+            let res = gd_git::diff::get_commit_diff(&repo, &file, &file.commitish, false);
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.changes.diff_loading = false;
+                    if st.changes.selection == ChangesSelection::Stash {
+                        st.changes.diff = res.ok().map(|diff| LoadedDiff { key: diff_key(&key), diff });
+                    }
+                }
+            })
+        });
+    }
+
+    pub fn hide_stash(&mut self, id: u64) {
+        let file = {
+            let Some(st) = self.repo_states.get_mut(&id) else { return };
+            st.changes.selection = ChangesSelection::WorkingDirectory;
+            st.changes.diff = None;
+            st.changes.selected_file().cloned()
+        };
+        if let Some(f) = file {
+            self.load_working_diff(id, f);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // History
+    // -----------------------------------------------------------------------
+
+    /// Load the history of HEAD (first page, or the next page).
+    pub fn load_history(&mut self, id: u64, more: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        if st.history.loading {
+            return;
+        }
+        st.history.loading = true;
+        let skip = if more { st.history.commits.len() } else { 0 };
+        self.run(id, Queue::Read, move || {
+            let res = gd_git::log::get_commits(&repo, Some("HEAD"), Some(COMMIT_BATCH_SIZE), Some(skip), &[]);
+            Box::new(move |s: &mut AppStore| {
+                let mut select_first = None;
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.history.loading = false;
+                    match res {
+                        Ok(commits) => {
+                            st.history.has_more = commits.len() == COMMIT_BATCH_SIZE;
+                            if more {
+                                st.history.commits.extend(commits);
+                            } else {
+                                st.history.commits = commits;
+                                // Keep the selection if those commits still exist.
+                                let still = st.history.selected_shas.iter().all(|sha| st.history.commits.iter().any(|c| &c.sha == sha));
+                                if st.history.selected_shas.is_empty() || !still {
+                                    select_first = st.history.commits.first().map(|c| c.sha.clone());
+                                }
+                            }
+                        }
+                        Err(e) => log::error!("history: {e}"),
+                    }
+                }
+                if let Some(sha) = select_first {
+                    s.select_commits(id, vec![sha]);
+                }
+            })
+        });
+    }
+
+    /// Select one or more (contiguous) commits; loads their changed files.
+    pub fn select_commits(&mut self, id: u64, shas: Vec<String>) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        st.history.selected_shas = shas.clone();
+        st.history.changeset = None;
+        st.history.changeset_loading = true;
+        st.history.diff = None;
+        if shas.is_empty() {
+            st.history.changeset_loading = false;
+            return;
+        }
+        // Determine oldest/newest by position in the list.
+        let positions: Vec<usize> = shas.iter().filter_map(|sha| st.history.commits.iter().chain(st.history.search_results.iter().flatten()).position(|c| &c.sha == sha)).collect();
+        let (newest, oldest) = if shas.len() == 1 || positions.len() != shas.len() {
+            (shas[0].clone(), shas[shas.len() - 1].clone())
+        } else {
+            let list: Vec<&Commit> = st.history.commits.iter().collect();
+            let min = *positions.iter().min().unwrap();
+            let max = *positions.iter().max().unwrap();
+            (list.get(min).map(|c| c.sha.clone()).unwrap_or(shas[0].clone()), list.get(max).map(|c| c.sha.clone()).unwrap_or(shas[0].clone()))
+        };
+        let multiple = shas.len() > 1;
+        self.run(id, Queue::Read, move || {
+            let res = if multiple {
+                gd_git::log::get_commit_range_changed_files(&repo, &oldest, &newest)
+            } else {
+                gd_git::log::get_changed_files(&repo, &newest)
+            };
+            Box::new(move |s: &mut AppStore| {
+                let first = {
+                    let Some(st) = s.repo_states.get_mut(&id) else { return };
+                    if st.history.selected_shas != shas {
+                        return;
+                    }
+                    st.history.changeset_loading = false;
+                    match res {
+                        Ok(cs) => st.history.changeset = Some(cs),
+                        Err(e) => {
+                            log::error!("changed files: {e}");
+                            st.history.changeset = Some(ChangesetData::default());
+                        }
+                    }
+                    let keep = st.history.selected_file.clone().filter(|p| st.history.changeset.as_ref().map(|c| c.files.iter().any(|f| f.path() == p)).unwrap_or(false));
+                    keep.or_else(|| st.history.changeset.as_ref().and_then(|c| c.files.first()).map(|f| f.path().to_string()))
+                };
+                if let Some(path) = first {
+                    s.select_history_file(id, path);
+                }
+            })
+        });
+    }
+
+    /// Select a file in the selected commit(s) and load its diff.
+    pub fn select_history_file(&mut self, id: u64, path: String) {
+        let Some(repo) = self.handle(id) else { return };
+        let hide_ws = self.preferences.hide_whitespace_in_history_diff;
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        st.history.selected_file = Some(path.clone());
+        let Some(file) = st.history.changeset.as_ref().and_then(|c| c.files.iter().find(|f| f.path() == path)).cloned() else { return };
+        let shas = st.history.selected_shas.clone();
+        st.history.diff_loading = true;
+        let key = format!("{}:{}", shas.join(","), path);
+        self.run(id, Queue::Read, move || {
+            let res = if shas.len() > 1 {
+                let newest = &shas[0];
+                let oldest = &shas[shas.len() - 1];
+                gd_git::diff::get_commit_range_diff(&repo, &file, oldest, newest, hide_ws)
+            } else {
+                gd_git::diff::get_commit_diff(&repo, &file, &file.commitish, hide_ws)
+            };
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    if st.history.selected_file.as_deref() != Some(path.as_str()) {
+                        return;
+                    }
+                    st.history.diff_loading = false;
+                    match res {
+                        Ok(diff) => st.history.diff = Some(LoadedDiff { key: diff_key(&key), diff }),
+                        Err(e) => {
+                            log::error!("commit diff: {e}");
+                            st.history.diff = None;
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    /// Search commits by message, author or SHA.
+    pub fn search_history(&mut self, id: u64, query: String) {
+        let Some(repo) = self.handle(id) else { return };
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.history.filter_text = query.clone();
+            if query.trim().is_empty() {
+                st.history.search_results = None;
+                return;
+            }
+        }
+        self.run(id, Queue::Read, move || {
+            let res = gd_git::log::search_commits(&repo, query.trim(), 200);
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    if st.history.filter_text == query {
+                        st.history.search_results = res.ok();
+                    }
+                }
+            })
+        });
+    }
+
+    /// Compare the current branch with another (Desktop's compare view).
+    pub fn compare_with_branch(&mut self, id: u64, branch: Option<Branch>) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(branch) = branch else {
+            if let Some(st) = self.repo_states.get_mut(&id) {
+                st.history.compare = None;
+            }
+            return;
+        };
+        self.run(id, Queue::Read, move || {
+            let ahead = gd_git::log::get_commits(&repo, Some(&format!("{}..HEAD", branch.name)), Some(250), None, &[]).unwrap_or_default();
+            let behind = gd_git::log::get_commits(&repo, Some(&format!("HEAD..{}", branch.name)), Some(250), None, &[]).unwrap_or_default();
+            let preview = gd_git::multi::determine_merge_ability(&repo, "HEAD", &branch.name).unwrap_or(MergeTreeResult::Invalid);
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.history.compare = Some(CompareState {
+                        branch,
+                        show_behind: !behind.is_empty() && ahead.is_empty(),
+                        ahead,
+                        behind,
+                        merge_preview: preview,
+                    });
+                }
+            })
+        });
+    }
+
+    /// Revert a commit. Port of `_revertCommit`.
+    pub fn revert_commit(&mut self, id: u64, commit: Commit) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::revert_commit(&repo, &commit);
+            Box::new(move |s: &mut AppStore| {
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(_) => s.toast(format!("Reverted \"{}\"", commit.summary)),
+                    Err(e) => s.push_error("Revert failed", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Reset the current branch to a commit, keeping changes in the working
+    /// directory.
+    pub fn reset_to_commit(&mut self, id: u64, sha: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::stage::reset(&repo, gd_git::stage::ResetMode::Mixed, &sha);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Reset failed", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    pub fn checkout_commit(&mut self, id: u64, sha: String) {
+        let Some(repo) = self.handle(id) else { return };
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Checkout);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::refs::checkout_commit(&repo, &sha, Some(&*sink));
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                if let Err(e) = res {
+                    s.push_error("Checkout failed", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Cherry-pick commits onto a target branch. Port of `_cherryPick`.
+    pub fn cherry_pick(&mut self, id: u64, commits: Vec<CommitOneLine>, target: Branch) {
+        let Some(repo) = self.handle(id) else { return };
+        let sink = self.progress_sink(id);
+        let current = self.repo_states.get(&id).and_then(|s| s.current_branch().cloned());
+        self.begin_operation(id, ProgressKind::CherryPick);
+        self.run(id, Queue::Write, move || {
+            let res = (|| {
+                if current.as_ref().map(|c| c.name != target.name).unwrap_or(true) {
+                    gd_git::refs::checkout_branch(&repo, &target, Some(&*sink))?;
+                }
+                // Apply oldest first.
+                let mut ordered = commits.clone();
+                ordered.reverse();
+                gd_git::multi::cherry_pick(&repo, &ordered, Some(&*sink))
+            })();
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(_) => s.toast(format!("Cherry-picked {} commit{} to {}", commits.len(), if commits.len() == 1 { "" } else { "s" }, target.name)),
+                    Err(e) => s.push_error("Cherry-pick failed", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Squash commits. `commits` are the selected commits (newest first);
+    /// they are squashed onto the oldest one.
+    pub fn squash_commits(&mut self, id: u64, commits: Vec<Commit>, message: String) {
+        let Some(repo) = self.handle(id) else { return };
+        if commits.len() < 2 {
+            return;
+        }
+        let sink = self.progress_sink(id);
+        let onto = commits.last().unwrap().clone();
+        let to_squash: Vec<CommitOneLine> = commits[..commits.len() - 1].iter().map(|c| c.one_line()).collect();
+        let last_retained = onto.parent_shas.first().cloned();
+        self.begin_operation(id, ProgressKind::Squash);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::squash(&repo, &to_squash, &onto.one_line(), last_retained.as_deref(), &message, Some(&*sink));
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(OperationResult::CompletedWithoutError) => s.toast(format!("Squashed {} commits", to_squash.len() + 1)),
+                    Ok(other) => s.push_error("Squash failed", &format!("{other:?}")),
+                    Err(e) => s.push_error("Squash failed", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Move a commit one position up (newer) or down (older) in history.
+    pub fn reorder_commit(&mut self, id: u64, commit: Commit, up: bool) {
+        let Some(st) = self.repo_states.get(&id) else { return };
+        let list = &st.history.commits;
+        let Some(pos) = list.iter().position(|c| c.sha == commit.sha) else { return };
+        // History is newest first; todo lists are oldest first.
+        let before = if up {
+            if pos == 0 {
+                return;
+            }
+            if pos >= 2 {
+                Some(list[pos - 2].clone())
+            } else {
+                None
+            }
+        } else {
+            match list.get(pos + 1) {
+                Some(below) => Some(below.clone()),
+                None => return,
+            }
+        };
+        self.reorder_commits(id, vec![commit], before);
+    }
+
+    /// Move `to_move` so they are placed just before (older than) `before`,
+    /// or at the top of history when `before` is `None`. Port of `_reorderCommits`.
+    pub fn reorder_commits(&mut self, id: u64, to_move: Vec<Commit>, before: Option<Commit>) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        if to_move.is_empty() {
+            return;
+        }
+        let list = &st.history.commits;
+        // The oldest commit that gets rewritten determines the rebase base.
+        let oldest = to_move
+            .iter()
+            .chain(before.iter())
+            .filter_map(|c| list.iter().position(|x| x.sha == c.sha).map(|p| (p, c)))
+            .max_by_key(|(p, _)| *p)
+            .map(|(_, c)| c.clone());
+        let Some(oldest) = oldest else { return };
+        if oldest.parent_shas.len() > 1 || to_move.iter().any(|c| c.is_merge_commit) {
+            self.push_error("Cannot reorder", "Reordering commits across a merge commit is not supported.");
+            return;
+        }
+        let last_retained = oldest.parent_shas.first().cloned();
+        let moving: Vec<CommitOneLine> = to_move.iter().map(|c| c.one_line()).collect();
+        let before = before.map(|c| c.one_line());
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Reorder);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::reorder(&repo, &moving, before.as_ref(), last_retained.as_deref(), Some(&*sink));
+            Box::new(move |s: &mut AppStore| s.after_reorder(id, res))
+        });
+    }
+
+    fn after_reorder(&mut self, id: u64, res: gd_git::Result<OperationResult>) {
+        self.end_operation(id);
+        match res {
+            Ok(OperationResult::ConflictsEncountered) => self.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+            Ok(OperationResult::CompletedWithoutError) => self.toast("Reordered commits"),
+            Ok(other) => self.push_error("Reorder failed", &format!("{other:?}")),
+            Err(e) => self.push_error("Reorder failed", &err_string(&e)),
+        }
+        self.full_refresh(id);
+        self.load_history(id, false);
+    }
+
+    // -----------------------------------------------------------------------
+    // Branches
+    // -----------------------------------------------------------------------
+
+    fn begin_operation(&mut self, id: u64, kind: ProgressKind) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.operation = Some(OperationInProgress { kind, progress: None });
+        }
+    }
+
+    fn end_operation(&mut self, id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.operation = None;
+        }
+    }
+
+    /// Check out a branch. Port of `_checkoutBranch`.
+    pub fn checkout_branch(&mut self, id: u64, branch: Branch, strategy: UncommittedChangesStrategy) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        let current = st.current_branch().map(|b| b.name.clone());
+        if current.as_deref() == Some(branch.name.as_str()) {
+            return;
+        }
+        // A remote branch whose local counterpart already exists: check out the local one.
+        let branch = if branch.branch_type == BranchType::Remote {
+            st.local_branches().find(|b| b.upstream.as_deref() == Some(branch.name.as_str())).cloned().unwrap_or(branch)
+        } else {
+            branch
+        };
+        let untracked: Vec<WorkingDirectoryFileChange> = st.changes.working_directory.files.iter().filter(|f| f.status().kind == AppFileStatusKind::Untracked).cloned().collect();
+        let has_changes = !st.changes.working_directory.files.is_empty();
+        let existing_stash = st.changes.stash_entry.as_ref().map(|e| e.stash_sha.clone());
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Checkout);
+        self.run(id, Queue::Write, move || {
+            let res = (|| {
+                if strategy == UncommittedChangesStrategy::StashOnCurrentBranch && has_changes {
+                    if let Some(cur) = &current {
+                        if let Some(sha) = existing_stash {
+                            gd_git::stash::drop_stash_entry(&repo, &sha)?;
+                        }
+                        gd_git::stash::create_desktop_stash_entry(&repo, cur, &untracked)?;
+                    }
+                }
+                gd_git::refs::checkout_branch(&repo, &branch, Some(&*sink))
+            })();
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                if let Err(e) = res {
+                    if e.kind() == Some(GitError::LocalChangesOverwritten) {
+                        s.notices.push_back(Notice::LocalChangesOverwritten { repo_id: id, branch });
+                    } else {
+                        s.push_error("Checkout failed", &err_string(&e));
+                    }
+                }
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    st.history.compare = None;
+                    st.last_commit_undoable = None;
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Create a branch and check it out. Port of `_createBranch`.
+    pub fn create_branch(&mut self, id: u64, name: String, start_point: Option<String>, checkout: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let no_track = start_point.as_deref().map(|s| s.contains('/')).unwrap_or(false);
+        self.run(id, Queue::Write, move || {
+            let res = (|| {
+                gd_git::refs::create_branch(&repo, &name, start_point.as_deref(), no_track)?;
+                if checkout {
+                    let b = Branch::new(name.clone(), None, String::new(), BranchType::Local, format!("refs/heads/{name}"));
+                    gd_git::refs::checkout_branch(&repo, &b, None)?;
+                }
+                Ok::<(), gd_git::Error>(())
+            })();
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to create branch", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    pub fn rename_branch(&mut self, id: u64, branch: Branch, new_name: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::refs::rename_branch(&repo, &branch, &new_name, false);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to rename branch", &err_string(&e));
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    /// Delete a branch, optionally also on its remote. Port of `_deleteBranch`.
+    pub fn delete_branch(&mut self, id: u64, branch: Branch, include_remote: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let opts = self.network_options(id);
+        let default = self.repo_states.get(&id).and_then(|s| s.default_branch.clone());
+        let is_current = self.repo_states.get(&id).and_then(|s| s.current_branch()).map(|b| b.name == branch.name).unwrap_or(false);
+        self.run(id, Queue::Write, move || {
+            let res = (|| {
+                if is_current {
+                    // Switch to the default branch first.
+                    let target = default.filter(|d| d.name != branch.name).ok_or_else(|| gd_git::Error::Other("Cannot delete the current branch without a default branch to switch to.".into()))?;
+                    gd_git::refs::checkout_branch(&repo, &target, None)?;
+                }
+                match branch.branch_type {
+                    BranchType::Local => {
+                        gd_git::refs::delete_local_branch(&repo, &branch.name)?;
+                        if include_remote {
+                            if let (Some(remote), Some(up)) = (branch.upstream_remote_name(), branch.upstream_without_remote()) {
+                                gd_git::refs::delete_remote_branch(&repo, remote, up, opts.credentials.clone())?;
+                            }
+                        }
+                    }
+                    BranchType::Remote => {
+                        if let Some(remote) = branch.remote_name() {
+                            gd_git::refs::delete_remote_branch(&repo, remote, branch.name_without_remote(), opts.credentials.clone())?;
+                        }
+                    }
+                }
+                Ok::<(), gd_git::Error>(())
+            })();
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to delete branch", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Merge a branch into the current branch. Port of `_mergeBranch`.
+    pub fn merge_branch(&mut self, id: u64, branch: String, squash: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let current = self.repo_states.get(&id).and_then(|s| s.current_branch()).map(|b| b.name.clone()).unwrap_or_default();
+        self.begin_operation(id, ProgressKind::Merge);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::merge(&repo, &branch, squash);
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(OperationResult::AlreadyUpToDate) => s.toast(format!("{current} is already up to date with {branch}")),
+                    Ok(_) => s.toast(format!("Successfully {} {branch} into {current}", if squash { "squashed and merged" } else { "merged" })),
+                    Err(e) => s.push_error("Merge failed", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Rebase the current branch onto `base`. Port of `_rebase`.
+    pub fn rebase_onto(&mut self, id: u64, base: String) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(current) = self.repo_states.get(&id).and_then(|s| s.current_branch()).map(|b| b.name.clone()) else { return };
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Rebase);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::multi::rebase(&repo, &base, &current, Some(&*sink));
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(OperationResult::ConflictsEncountered) => s.notices.push_back(Notice::ConflictsFound { repo_id: id }),
+                    Ok(OperationResult::CompletedWithoutError) => s.toast(format!("Successfully rebased {current} onto {base}")),
+                    Ok(other) => s.push_error("Rebase failed", &format!("{other:?}")),
+                    Err(e) => s.push_error("Rebase failed", &err_string(&e)),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Compute merge-ability and ahead/behind counts against `branch` for
+    /// the merge and rebase dialogs.
+    pub fn preview_branch(&mut self, id: u64, branch: String) {
+        let Some(repo) = self.handle(id) else { return };
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            if st.branch_preview.as_ref().map(|p| p.branch == branch).unwrap_or(false) {
+                return;
+            }
+            st.branch_preview = Some(BranchPreview {
+                branch: branch.clone(),
+                merge: MergeTreeResult::Loading,
+                commits_in_branch: 0,
+                commits_in_head: 0,
+            });
+        }
+        self.run(id, Queue::Read, move || {
+            let merge = gd_git::multi::determine_merge_ability(&repo, "HEAD", &branch).unwrap_or(MergeTreeResult::Invalid);
+            let in_branch = gd_git::log::get_commit_count(&repo, &format!("HEAD..{branch}")).unwrap_or(0);
+            let in_head = gd_git::log::get_commit_count(&repo, &format!("{branch}..HEAD")).unwrap_or(0);
+            Box::new(move |s: &mut AppStore| {
+                if let Some(st) = s.repo_states.get_mut(&id) {
+                    if st.branch_preview.as_ref().map(|p| p.branch == branch).unwrap_or(false) {
+                        st.branch_preview = Some(BranchPreview {
+                            branch,
+                            merge,
+                            commits_in_branch: in_branch,
+                            commits_in_head: in_head,
+                        });
+                    }
+                }
+            })
+        });
+    }
+
+    pub fn clear_branch_preview(&mut self, id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.branch_preview = None;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tags
+    // -----------------------------------------------------------------------
+
+    pub fn create_tag(&mut self, id: u64, name: String, sha: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::refs::create_tag(&repo, &name, &sha);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to create tag", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    pub fn delete_tag(&mut self, id: u64, name: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::refs::delete_tag(&repo, &name);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to delete tag", &err_string(&e));
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Network
+    // -----------------------------------------------------------------------
+
+    fn handle_network_error(&mut self, id: u64, e: gd_git::Error, retry: RetryAction, background: bool) {
+        if matches!(e.kind(), Some(GitError::HTTPSAuthenticationFailed)) && !background {
+            let host = self.repo_states.get(&id).and_then(|s| s.remote.as_ref()).and_then(|r| parse_remote(&r.url)).map(|p| p.hostname).unwrap_or_default();
+            self.notices.push_back(Notice::AuthenticationRequired { repo_id: Some(id), host, retry });
+            return;
+        }
+        if matches!(e.kind(), Some(GitError::PushNotFastForward)) {
+            self.notices.push_back(Notice::PushNeedsPull { repo_id: id });
+            return;
+        }
+        if background {
+            log::warn!("background network operation failed: {e}");
+            return;
+        }
+        let title = match retry {
+            RetryAction::Fetch => "Fetch failed",
+            RetryAction::Pull => "Pull failed",
+            RetryAction::Push { .. } => "Push failed",
+            RetryAction::Clone { .. } => "Clone failed",
+        };
+        self.push_error(title, &err_string(&e));
+    }
+
+    /// Fetch the current remote. Port of `_fetch`.
+    pub fn fetch(&mut self, id: u64, fetch_type: FetchType) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        if st.is_busy() {
+            return;
+        }
+        let Some(remote) = st.remote.clone() else { return };
+        let background = fetch_type == FetchType::BackgroundTask;
+        let opts = self.network_options(id);
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Fetch);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::network::fetch(&repo, &remote.name, Some(&*sink), &opts);
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(()) => s.mark_fetched(id),
+                    Err(e) => s.handle_network_error(id, e, RetryAction::Fetch, background),
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    fn mark_fetched(&mut self, id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.last_fetched = Some(SystemTime::now());
+        }
+        self.session.last_fetched.insert(id, now_secs());
+        self.save_session();
+    }
+
+    /// Pull from the upstream. Port of `_pull`.
+    pub fn pull(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        if st.is_busy() {
+            return;
+        }
+        let Some(remote) = st.remote.clone() else { return };
+        let opts = self.network_options(id);
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Pull);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::network::pull(&repo, &remote.name, Some(&*sink), &opts);
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(()) => s.mark_fetched(id),
+                    Err(e) => {
+                        if matches!(e.kind(), Some(GitError::MergeConflicts | GitError::RebaseConflicts)) {
+                            s.notices.push_back(Notice::ConflictsFound { repo_id: id });
+                        } else {
+                            s.handle_network_error(id, e, RetryAction::Pull, false);
+                        }
+                    }
+                }
+                s.full_refresh(id);
+                s.load_history(id, false);
+            })
+        });
+    }
+
+    /// Push the current branch, publishing it if it has no upstream. Port of
+    /// `_push`.
+    pub fn push(&mut self, id: u64, force: bool) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get(&id) else { return };
+        if st.is_busy() {
+            return;
+        }
+        let Some(branch) = st.current_branch().cloned() else { return };
+        let Some(remote) = st.remote.clone() else {
+            self.push_error("Cannot push", "This repository has no remote. Add one in Repository settings.");
+            return;
+        };
+        let (remote_name, remote_branch, set_upstream) = match (&branch.upstream_remote_name(), branch.upstream_without_remote()) {
+            (Some(r), Some(rb)) => (r.to_string(), rb.to_string(), false),
+            _ => (remote.name.clone(), branch.name.clone(), true),
+        };
+        let opts = self.network_options(id);
+        let sink = self.progress_sink(id);
+        self.begin_operation(id, ProgressKind::Push);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::network::push(
+                &repo,
+                &remote_name,
+                &branch.name,
+                Some(&remote_branch),
+                &PushOptions {
+                    set_upstream,
+                    force_with_lease: force,
+                    ..Default::default()
+                },
+                Some(&*sink),
+                &opts,
+            );
+            Box::new(move |s: &mut AppStore| {
+                s.end_operation(id);
+                match res {
+                    Ok(()) => {
+                        s.mark_fetched(id);
+                        if let Some(st) = s.repo_states.get_mut(&id) {
+                            st.last_commit_undoable = None;
+                        }
+                    }
+                    Err(e) => s.handle_network_error(id, e, RetryAction::Push { force }, false),
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    /// Push tags that don't exist on the remote.
+    pub fn push_tags(&mut self, id: u64) {
+        let Some(repo) = self.handle(id) else { return };
+        let Some(remote) = self.repo_states.get(&id).and_then(|s| s.remote.clone()) else { return };
+        let opts = self.network_options(id);
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::git_with(
+                ["push", "--tags", "--", &remote.name],
+                &repo.workdir,
+                "pushTags",
+                gd_git::GitOptions {
+                    credentials: opts.credentials.clone(),
+                    ..Default::default()
+                },
+            );
+            Box::new(move |s: &mut AppStore| match res {
+                Ok(_) => s.toast("Pushed tags"),
+                Err(e) => s.handle_network_error(id, e, RetryAction::Push { force: false }, false),
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Repository settings
+    // -----------------------------------------------------------------------
+
+    /// Add, update or remove a remote's URL.
+    pub fn set_remote(&mut self, id: u64, name: String, url: Option<String>) {
+        let Some(repo) = self.handle(id) else { return };
+        let exists = self.repo_states.get(&id).map(|s| s.remotes.iter().any(|r| r.name == name)).unwrap_or(false);
+        self.run(id, Queue::Write, move || {
+            let res = match (url, exists) {
+                (Some(u), true) => gd_git::refs::set_remote_url(&repo, &name, &u),
+                (Some(u), false) => gd_git::refs::add_remote(&repo, &name, &u),
+                (None, true) => gd_git::refs::remove_remote(&repo, &name),
+                (None, false) => Ok(()),
+            };
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to update remote", &err_string(&e));
+                }
+                s.full_refresh(id);
+            })
+        });
+    }
+
+    pub fn save_gitignore(&mut self, id: u64, text: String) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = gd_git::misc::save_gitignore(&repo, &text);
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to save .gitignore", &err_string(&e));
+                }
+                s.refresh_status(id);
+            })
+        });
+    }
+
+    /// Set (or clear, with `None`) a repository-local config value.
+    pub fn set_local_config(&mut self, id: u64, key: String, value: Option<String>) {
+        let Some(repo) = self.handle(id) else { return };
+        self.run(id, Queue::Write, move || {
+            let res = match value {
+                Some(v) if !v.trim().is_empty() => gd_git::config::set_config_value(&repo, &key, v.trim()),
+                _ => gd_git::config::remove_config_value(&repo, &key),
+            };
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to update git config", &err_string(&e));
+                }
+            })
+        });
+    }
+
+    pub fn set_global_config(&mut self, key: String, value: String) {
+        self.run_detached(move || {
+            let res = gd_git::config::set_global_config_value(&key, value.trim());
+            Box::new(move |s: &mut AppStore| {
+                if let Err(e) = res {
+                    s.push_error("Failed to update git config", &err_string(&e));
+                }
+                s.refresh_global_identity();
+            })
+        });
+    }
+
+    pub fn set_preferred_remote(&mut self, id: u64, remote: Option<String>) {
+        if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
+            r.workflow_preferences.preferred_remote = remote;
+        }
+        self.save_repositories();
+        self.full_refresh(id);
+    }
+
+    // -----------------------------------------------------------------------
+    // Opening things
+    // -----------------------------------------------------------------------
+
+    fn report_io(&mut self, title: &str, res: std::io::Result<()>) {
+        if let Err(e) = res {
+            self.push_error(title, &e.to_string());
+        }
+    }
+
+    /// Open a path (repository root or file) in the configured editor.
+    pub fn open_in_editor(&mut self, path: PathBuf) {
+        if let Some(custom) = self.preferences.custom_editor_command.clone().filter(|c| !c.trim().is_empty() && self.preferences.external_editor.as_deref() == Some("Custom")) {
+            let res = integrations::launch_custom(&custom, &path, None);
+            return self.report_io("Failed to open editor", res);
+        }
+        let editor = self
+            .preferences
+            .external_editor
+            .as_ref()
+            .and_then(|name| self.editors.iter().find(|e| &e.name == name))
+            .or_else(|| self.editors.first())
+            .cloned();
+        match editor {
+            Some(e) => {
+                let res = integrations::launch_editor(&e, &path);
+                self.report_io("Failed to open editor", res)
+            }
+            None => self.push_error("No editor found", "No supported external editor was found. Choose one in Options › Integrations, or configure a custom editor command."),
+        }
+    }
+
+    pub fn open_in_shell(&mut self, dir: PathBuf) {
+        if let Some(custom) = self.preferences.custom_shell_command.clone().filter(|c| !c.trim().is_empty() && self.preferences.shell.as_deref() == Some("Custom")) {
+            let res = integrations::launch_custom(&custom, &dir, Some(&dir));
+            return self.report_io("Failed to open shell", res);
+        }
+        let shell = self
+            .preferences
+            .shell
+            .as_ref()
+            .and_then(|name| self.shells.iter().find(|s| &s.name == name))
+            .or_else(|| self.shells.first())
+            .cloned();
+        match shell {
+            Some(s) => {
+                let res = integrations::launch_shell(&s, &dir);
+                self.report_io("Failed to open shell", res)
+            }
+            None => self.push_error("No shell found", "No supported shell was found."),
+        }
+    }
+
+    pub fn show_in_folder(&mut self, path: PathBuf) {
+        let res = integrations::show_item_in_folder(&path);
+        self.report_io("Failed to open file manager", res);
+    }
+
+    pub fn open_folder(&mut self, path: PathBuf) {
+        let res = integrations::open_folder(&path);
+        self.report_io("Failed to open folder", res);
+    }
+
+    pub fn open_with_default_app(&mut self, path: PathBuf) {
+        let res = integrations::open_with_default_app(&path);
+        self.report_io("Failed to open file", res);
+    }
+
+    pub fn open_url(&mut self, url: String) {
+        let res = integrations::open_url(&url);
+        self.report_io("Failed to open URL", res);
+    }
+
+    /// The web URL of the current remote, if one can be inferred.
+    pub fn remote_web_url(&self, id: u64) -> Option<String> {
+        let remote = self.repo_states.get(&id)?.remote.as_ref()?;
+        parse_remote(&remote.url)?.web_url()
+    }
+
+    /// Group label for a repository in the list (by remote host/owner).
+    pub fn repository_group_label(&self, repo: &Repository) -> String {
+        if let Some(g) = &repo.group {
+            return g.clone();
+        }
+        match self.preferences.repository_list_grouping {
+            RepositoryListGrouping::None => "Repositories".into(),
+            _ => self
+                .repo_states
+                .get(&repo.id)
+                .and_then(|s| s.remote.as_ref())
+                .and_then(|r| parse_remote(&r.url))
+                .map(|p| match p.owner {
+                    Some(o) => format!("{} / {}", p.hostname, o),
+                    None => p.hostname,
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Other".into()),
+        }
+    }
+
+    /// Mark that the welcome flow was completed.
+    pub fn complete_welcome(&mut self) {
+        self.session.has_shown_welcome = true;
+        self.save_session();
+    }
+
+    /// Persist anything outstanding (called on exit).
+    pub fn shutdown(&mut self) {
+        self.save_repositories();
+        self.save_preferences();
+        self.save_session();
+    }
+}

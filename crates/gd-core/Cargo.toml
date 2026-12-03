@@ -1,0 +1,23 @@
+[package]
+name = "gd-core"
+description = "Application state and stores for git-desktop-rs (port of GitHub Desktop app/src/lib/stores)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gd-models.workspace = true
+gd-git.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+crossbeam-channel.workspace = true
+dirs.workspace = true
+notify.workspace = true
+open.workspace = true
+chrono.workspace = true
+regex.workspace = true
+trash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

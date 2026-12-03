@@ -1,0 +1,164 @@
+//! Repository handle plus port of `lib/git/rev-parse.ts`.
+
+use crate::core::{git, git_with, Error, GitOptions, Result};
+use std::path::{Path, PathBuf};
+
+/// A handle to a repository on disk: its working directory and resolved git
+/// directory (which differs from `<workdir>/.git` for linked worktrees and
+/// submodules).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Repo {
+    pub workdir: PathBuf,
+    pub git_dir: PathBuf,
+}
+
+impl Repo {
+    /// Resolve the repository rooted at (or containing) `path`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let out = git(
+            ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            path,
+            "openRepository",
+        )?;
+        let text = out.stdout_str();
+        let mut lines = text.lines();
+        let top = lines
+            .next()
+            .ok_or_else(|| Error::Parse("missing toplevel".into()))?;
+        let git_dir = lines
+            .next()
+            .ok_or_else(|| Error::Parse("missing git dir".into()))?;
+        Ok(Self {
+            workdir: normalize(top),
+            git_dir: normalize(git_dir),
+        })
+    }
+
+    /// Build a handle without spawning git (git dir assumed to be `.git`).
+    pub fn assume(workdir: impl Into<PathBuf>) -> Self {
+        let workdir = workdir.into();
+        let git_dir = workdir.join(".git");
+        Self { workdir, git_dir }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.workdir
+    }
+
+    pub fn git_file(&self, name: &str) -> PathBuf {
+        self.git_dir.join(name)
+    }
+}
+
+/// On Windows git prints paths with forward slashes; normalise them.
+pub fn normalize(p: &str) -> PathBuf {
+    let p = p.trim();
+    #[cfg(windows)]
+    {
+        PathBuf::from(p.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(p)
+    }
+}
+
+/// Port of `RepositoryType` from `rev-parse.ts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryType {
+    Regular { top_level: PathBuf },
+    Bare,
+    Missing,
+    /// The repository is owned by another user and not listed in
+    /// `safe.directory`.
+    Unsafe { path: String },
+}
+
+/// Determine what kind of repository (if any) lives at `path`.
+pub fn get_repository_type(path: &Path) -> Result<RepositoryType> {
+    if !path.is_dir() {
+        return Ok(RepositoryType::Missing);
+    }
+    let out = git_with(
+        ["rev-parse", "--is-bare-repository", "--show-cdup"],
+        path,
+        "getRepositoryType",
+        GitOptions {
+            success_exit_codes: Some(&[0, 128]),
+            ..Default::default()
+        },
+    )?;
+    if out.exit_code == 0 {
+        let text = out.stdout_str();
+        let mut lines = text.lines();
+        let is_bare = lines.next().unwrap_or("").trim();
+        if is_bare == "true" {
+            return Ok(RepositoryType::Bare);
+        }
+        let cdup = lines.next().unwrap_or("").trim();
+        let top = if cdup.is_empty() {
+            path.to_path_buf()
+        } else {
+            path.join(cdup)
+        };
+        let top = std::fs::canonicalize(&top).unwrap_or(top);
+        return Ok(RepositoryType::Regular {
+            top_level: strip_verbatim(top),
+        });
+    }
+    let re = regex::Regex::new(r"fatal: detected dubious ownership in repository at '(.+)'").unwrap();
+    if let Some(m) = re.captures(&out.stderr) {
+        return Ok(RepositoryType::Unsafe {
+            path: m[1].to_string(),
+        });
+    }
+    Ok(RepositoryType::Missing)
+}
+
+/// `std::fs::canonicalize` on Windows produces `\\?\C:\...` paths; strip the
+/// verbatim prefix so paths look normal and work with git.
+pub fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
+}
+
+/// Is the given path the top level of a git repository?
+pub fn is_git_repository(path: &Path) -> bool {
+    matches!(get_repository_type(path), Ok(RepositoryType::Regular { .. }))
+}
+
+/// Resolve a revision to a SHA. Returns `None` if it doesn't exist.
+pub fn rev_parse(repo: &Repo, rev: &str) -> Result<Option<String>> {
+    let out = git_with(
+        ["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")],
+        &repo.workdir,
+        "revParse",
+        GitOptions {
+            success_exit_codes: Some(&[0, 1, 128]),
+            ..Default::default()
+        },
+    )?;
+    if out.exit_code == 0 {
+        Ok(Some(out.stdout_str().trim().to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Add a directory to the global `safe.directory` list.
+pub fn add_safe_directory(path: &str) -> Result<()> {
+    let cwd = std::env::temp_dir();
+    git(
+        ["config", "--global", "--add", "safe.directory", path],
+        &cwd,
+        "addSafeDirectory",
+    )?;
+    Ok(())
+}
