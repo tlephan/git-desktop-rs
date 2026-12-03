@@ -353,6 +353,9 @@ struct Geometry {
     row_h: f32,
     num_w: f32,
     handle_w: f32,
+    /// Column for the selected-line check mark, left of the line numbers
+    /// (unified mode only; 0 when check marks are off).
+    check_w: f32,
     sign_w: f32,
 }
 
@@ -391,10 +394,12 @@ fn text_diff(
     let font = FontId::monospace(opts.font_size);
     let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
     let digits = diff.max_line_number.max(1).to_string().len().max(2);
+    let check_sz = (opts.font_size - 1.0).max(9.0);
     let g = Geometry {
         row_h: (ui.fonts_mut(|f| f.row_height(&font)) + 4.0).round(),
         num_w: char_w * digits as f32 + 12.0,
         handle_w: if selection.is_some() { 12.0 } else { 0.0 },
+        check_w: if selection.is_some() && opts.show_check_marks { check_sz + 6.0 } else { 0.0 },
         sign_w: char_w + 10.0,
     };
     let highlights = if opts.syntax { hl.highlight(key, path, diff, p.dark) } else { None };
@@ -438,7 +443,7 @@ fn text_diff(
                     let Some((hunk, line)) = flat_line(diff, idx) else { continue };
                     let job = line_job(line, idx, highlights.as_ref(), &font, p.text, opts);
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    let gutter = g.handle_w + g.num_w * 2.0 + g.sign_w;
+                    let gutter = g.handle_w + g.check_w + g.num_w * 2.0 + g.sign_w;
                     let w = full_w.max(gutter + galley.size().x + 16.0);
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, g.row_h), Sense::click_and_drag());
                     let selectable = selection.is_some() && line.is_includeable_line();
@@ -448,20 +453,19 @@ fn text_diff(
                     }
                     // Hunk handle.
                     let handle = Rect::from_min_size(rect.min, egui::vec2(g.handle_w, g.row_h));
-                    // Line numbers.
-                    let nums = Rect::from_min_size(rect.min + egui::vec2(g.handle_w, 0.0), egui::vec2(g.num_w * 2.0, g.row_h));
+                    // Check-mark column + line numbers (one gutter area).
+                    let nums = Rect::from_min_size(rect.min + egui::vec2(g.handle_w, 0.0), egui::vec2(g.check_w + g.num_w * 2.0, g.row_h));
                     ui.painter().rect_filled(nums, 0.0, gutter_bg(&p, line.line_type, sel_state));
                     if line.line_type != DiffLineType::Hunk {
                         let num_color = if sel_state == Some(true) { Color32::WHITE } else { p.text_secondary };
                         if let Some(n) = line.old_line_number {
-                            ui.painter().text(nums.min + egui::vec2(g.num_w - 6.0, g.row_h / 2.0), Align2::RIGHT_CENTER, n.to_string(), font.clone(), num_color);
+                            ui.painter().text(nums.min + egui::vec2(g.check_w + g.num_w - 6.0, g.row_h / 2.0), Align2::RIGHT_CENTER, n.to_string(), font.clone(), num_color);
                         }
                         if let Some(n) = line.new_line_number {
-                            ui.painter().text(nums.min + egui::vec2(g.num_w * 2.0 - 6.0, g.row_h / 2.0), Align2::RIGHT_CENTER, n.to_string(), font.clone(), num_color);
+                            ui.painter().text(nums.min + egui::vec2(g.check_w + g.num_w * 2.0 - 6.0, g.row_h / 2.0), Align2::RIGHT_CENTER, n.to_string(), font.clone(), num_color);
                         }
-                        if opts.show_check_marks && sel_state == Some(true) {
-                            let sz = (opts.font_size - 1.0).max(9.0);
-                            icons::paint_centered(ui, Icon::Check, nums.left_center() + egui::vec2(3.0 + sz / 2.0, 0.0), sz, Color32::WHITE);
+                        if g.check_w > 0.0 && sel_state == Some(true) {
+                            icons::paint_centered(ui, Icon::Check, nums.left_center() + egui::vec2(g.check_w / 2.0, 0.0), check_sz, Color32::WHITE);
                         }
                     }
                     if selection.is_some() {
@@ -480,7 +484,7 @@ fn text_diff(
                         DiffLineType::Delete => "-",
                         _ => "",
                     };
-                    let text_x = rect.left() + g.handle_w + g.num_w * 2.0;
+                    let text_x = rect.left() + g.handle_w + g.check_w + g.num_w * 2.0;
                     ui.painter().text(egui::pos2(text_x + 4.0, rect.center().y), Align2::LEFT_CENTER, sign, font.clone(), p.text_secondary);
                     let text_color = if line.line_type == DiffLineType::Hunk { p.diff_hunk_text } else { p.text };
                     let text_w = galley.size().x;
