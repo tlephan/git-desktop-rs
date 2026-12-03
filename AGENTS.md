@@ -39,8 +39,10 @@ cargo clippy --workspace --all-targets        # don't add new warnings
 
 ## CI
 
-- `.github/workflows/ci.yml`: build and test on Linux, Windows and macOS, plus clippy. Runs on pushes to `main` and on pull requests.
-- `.github/workflows/build.yml`: release binaries for each OS. A `v*` tag also publishes a GitHub Release.
+- `.github/workflows/ci.yml`: build and test on Linux, plus clippy and an MSRV check. Runs on pushes to `main` and on pull requests.
+- `.github/workflows/build.yml`: Linux release binary. A `v*` tag also publishes a GitHub Release.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the crates, threads and data flow fit together.
 
 ## Git
 

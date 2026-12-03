@@ -1,8 +1,8 @@
 name: Build
 
-# Release binaries for each platform. Run it by hand from the Actions tab, or
-# push a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to also
-# publish a GitHub Release with the archives attached.
+# Linux release binary. Run it by hand from the Actions tab, or push a `v*`
+# tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to also publish a
+# GitHub Release with the archive attached.
 
 on:
   push:
@@ -24,23 +24,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: git-desktop-rs.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: git-desktop-rs
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin: git-desktop-rs
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin: git-desktop-rs
     steps:
-      - uses: actions/checkout@v5
+      # The repository uses SHA-256 object ids. actions/checkout always creates
+      # a SHA-1 repository and can't fetch it, so check out by hand.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
 
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
@@ -63,11 +63,7 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" README.md LICENSE "dist/$name/"
           cd dist
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            7z a -tzip "$name.zip" "$name" > /dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
+          tar -czf "$name.tar.gz" "$name"
           rm -rf "$name"
 
       - uses: actions/upload-artifact@v4
