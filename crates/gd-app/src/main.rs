@@ -22,15 +22,15 @@ use std::path::PathBuf;
 /// `GIT_ASKPASS` at ourselves and answer from the environment the parent
 /// process set (port of `app/src/ask-pass`).
 fn run_askpass(prompt: &str) -> ! {
-    let p = prompt.to_ascii_lowercase();
-    let answer = if p.starts_with("username") {
-        std::env::var(gd_git::core::ASKPASS_USERNAME_ENV).unwrap_or_default()
-    } else if p.starts_with("password") {
-        std::env::var(gd_git::core::ASKPASS_PASSWORD_ENV).unwrap_or_default()
-    } else {
-        // Host key confirmations and other prompts: decline.
-        String::new()
-    };
+    use gd_git::core::{askpass_answer, ASKPASS_HOST_ENV, ASKPASS_PASSWORD_ENV, ASKPASS_USERNAME_ENV};
+    // Credentials are only given to prompts for the host they were entered
+    // for; other prompts (another host, host keys) are declined.
+    let answer = askpass_answer(
+        prompt,
+        std::env::var(ASKPASS_HOST_ENV).ok().as_deref(),
+        std::env::var(ASKPASS_USERNAME_ENV).ok(),
+        std::env::var(ASKPASS_PASSWORD_ENV).ok(),
+    );
     println!("{answer}");
     std::process::exit(0)
 }

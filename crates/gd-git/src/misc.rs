@@ -37,9 +37,23 @@ pub fn create_initial_commit(repo: &Repo, message: &str) -> Result<()> {
 // .gitignore
 // ---------------------------------------------------------------------------
 
+/// Refuse to follow a root `.gitignore` that isn't a regular file. A cloned
+/// repository can ship `.gitignore` as a symlink to a file outside the
+/// working tree (e.g. `~/.bashrc`); reading or writing through it would leak
+/// or overwrite that file.
+fn ensure_regular_gitignore(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_file() => Err(crate::core::Error::Other(
+            ".gitignore is a symbolic link or not a regular file, so it was not read or changed.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Read the root `.gitignore`.
 pub fn read_gitignore(repo: &Repo) -> Result<Option<String>> {
     let path = repo.workdir.join(".gitignore");
+    ensure_regular_gitignore(&path)?;
     match std::fs::read_to_string(&path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -51,6 +65,7 @@ pub fn read_gitignore(repo: &Repo) -> Result<Option<String>> {
 /// An empty text removes the file.
 pub fn save_gitignore(repo: &Repo, text: &str) -> Result<()> {
     let path = repo.workdir.join(".gitignore");
+    ensure_regular_gitignore(&path)?;
     if text.trim().is_empty() {
         if path.exists() {
             std::fs::remove_file(path)?;

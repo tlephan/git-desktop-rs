@@ -117,7 +117,7 @@ pub fn create_branch(repo: &Repo, name: &str, start_point: Option<&str>, no_trac
 /// Rename a local branch.
 pub fn rename_branch(repo: &Repo, branch: &Branch, new_name: &str, force: bool) -> Result<()> {
     git(
-        ["branch", if force { "-M" } else { "-m" }, branch.name_without_remote(), new_name],
+        ["branch", if force { "-M" } else { "-m" }, "--", branch.name_without_remote(), new_name],
         &repo.workdir,
         "renameBranch",
     )?;
@@ -126,7 +126,7 @@ pub fn rename_branch(repo: &Repo, branch: &Branch, new_name: &str, force: bool) 
 
 /// Delete a local branch (force).
 pub fn delete_local_branch(repo: &Repo, name: &str) -> Result<()> {
-    git(["branch", "-D", name], &repo.workdir, "deleteLocalBranch")?;
+    git(["branch", "-D", "--", name], &repo.workdir, "deleteLocalBranch")?;
     Ok(())
 }
 
@@ -476,19 +476,19 @@ pub fn get_all_tags(repo: &Repo) -> Result<Vec<Tag>> {
 }
 
 pub fn create_tag(repo: &Repo, name: &str, target_sha: &str) -> Result<()> {
-    git(["tag", "-a", "-m", "", name, target_sha], &repo.workdir, "createTag")?;
+    git(["tag", "-a", "-m", "", "--", name, target_sha], &repo.workdir, "createTag")?;
     Ok(())
 }
 
 pub fn delete_tag(repo: &Repo, name: &str) -> Result<()> {
-    git(["tag", "-d", name], &repo.workdir, "deleteTag")?;
+    git(["tag", "-d", "--", name], &repo.workdir, "deleteTag")?;
     Ok(())
 }
 
 /// Tags that exist locally but not on the remote; pushed with `--follow-tags`.
 pub fn get_tags_to_push(repo: &Repo, remote: &str) -> Result<Vec<String>> {
     let out = git_with(
-        ["ls-remote", "--tags", remote],
+        ["ls-remote", "--tags", "--", remote],
         &repo.workdir,
         "lsRemoteTags",
         GitOptions {
@@ -539,23 +539,23 @@ fn parse_remote_line(line: &str) -> Option<(&str, &str)> {
 }
 
 pub fn add_remote(repo: &Repo, name: &str, url: &str) -> Result<()> {
-    git(["remote", "add", name, url], &repo.workdir, "addRemote")?;
+    git(["remote", "add", "--", name, url], &repo.workdir, "addRemote")?;
     Ok(())
 }
 
 pub fn remove_remote(repo: &Repo, name: &str) -> Result<()> {
-    git(["remote", "remove", name], &repo.workdir, "removeRemote")?;
+    git(["remote", "remove", "--", name], &repo.workdir, "removeRemote")?;
     Ok(())
 }
 
 pub fn set_remote_url(repo: &Repo, name: &str, url: &str) -> Result<()> {
-    git(["remote", "set-url", name, url], &repo.workdir, "setRemoteURL")?;
+    git(["remote", "set-url", "--", name, url], &repo.workdir, "setRemoteURL")?;
     Ok(())
 }
 
 pub fn get_remote_url(repo: &Repo, name: &str) -> Result<Option<String>> {
     let out = git_with(
-        ["remote", "get-url", name],
+        ["remote", "get-url", "--", name],
         &repo.workdir,
         "getRemoteURL",
         GitOptions {

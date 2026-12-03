@@ -309,6 +309,7 @@ pub fn auth(ctx: &egui::Context, store: &mut AppStore, repo_id: Option<u64>, hos
                     gd_git::Credentials {
                         username: username.clone(),
                         password: password.clone(),
+                        host: host.to_string(),
                     },
                     retry.clone(),
                 );

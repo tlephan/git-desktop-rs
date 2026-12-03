@@ -367,8 +367,11 @@ pub fn launch_shell(shell: &FoundShell, dir: &Path) -> std::io::Result<()> {
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         let mut cmd = match shell.name.as_str() {
             "Windows Terminal" => {
+                // wt splits its command line into subcommands at `;` even
+                // inside an argument; escape it so a folder name can't add
+                // `; new-tab <program>` to the command line.
                 let mut c = Command::new(&shell.path);
-                c.arg("-d").arg(dir);
+                c.arg("-d").arg(dir.to_string_lossy().replace(';', "\\;"));
                 c
             }
             "Git Bash" => {
@@ -443,8 +446,34 @@ pub fn open_folder(path: &Path) -> std::io::Result<()> {
     open::that(path)
 }
 
-/// Open a file with its default application.
+/// Extensions Windows executes (or hands to a script host) when a file is
+/// "opened". Files in a cloned repository are untrusted, so "Open with
+/// default program" never launches these.
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe", "com", "scr", "pif", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msp", "msc", "lnk",
+    "url", "reg", "cpl", "jar", "appref-ms", "application", "settingcontent-ms", "library-ms", "scf", "inf", "gadget", "diagcab",
+];
+
+/// Whether opening `path` with its default program would run code.
+pub fn is_executable_file(path: &Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if cfg!(windows) {
+        EXECUTABLE_EXTENSIONS.contains(&ext.as_str())
+    } else if cfg!(target_os = "macos") {
+        matches!(ext.as_str(), "app" | "command" | "tool" | "terminal" | "pkg" | "mpkg" | "workflow" | "scpt" | "jar")
+    } else {
+        matches!(ext.as_str(), "desktop" | "sh" | "run" | "appimage" | "jar")
+    }
+}
+
+/// Open a file with its default application. Executable files are refused.
 pub fn open_with_default_app(path: &Path) -> std::io::Result<()> {
+    if is_executable_file(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "This file can run code, so it is not opened with its default program. Open it in your editor or reveal it in the file manager instead.",
+        ));
+    }
     open::that(path)
 }
 
@@ -470,6 +499,19 @@ pub fn file_manager_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_to_open_executables() {
+        assert!(!is_executable_file(Path::new("docs/readme.md")));
+        assert!(!is_executable_file(Path::new("img.png")));
+        #[cfg(windows)]
+        {
+            assert!(is_executable_file(Path::new(r"C:\repo\setup.EXE")));
+            assert!(is_executable_file(Path::new("tools/run.cmd")));
+            assert!(is_executable_file(Path::new("README.txt.lnk")));
+            assert!(open_with_default_app(Path::new("x.bat")).is_err());
+        }
+    }
 
     #[test]
     fn splits_words() {

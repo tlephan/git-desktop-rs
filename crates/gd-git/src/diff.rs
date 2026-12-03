@@ -297,8 +297,9 @@ fn build_submodule_diff(output: &[u8], repo: &Repo, file: &FileChange, status: S
     let mut new_sha = None;
     if status.commit_changed || file.status.kind == AppFileStatusKind::New || file.status.kind == AppFileStatusKind::Deleted {
         let text = String::from_utf8_lossy(output);
-        let old_re = Regex::new(r"^-Subproject commit ([^-\s]+)(-dirty)?$").unwrap();
-        let new_re = Regex::new(r"^\+Subproject commit ([^-\s]+)(-dirty)?$").unwrap();
+        static OLD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-Subproject commit ([^-\s]+)(-dirty)?$").unwrap());
+        static NEW_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+Subproject commit ([^-\s]+)(-dirty)?$").unwrap());
+        let (old_re, new_re) = (&*OLD_RE, &*NEW_RE);
         for line in text.split(['\n', '\0']) {
             if old_sha.is_none() {
                 if let Some(m) = old_re.captures(line) {

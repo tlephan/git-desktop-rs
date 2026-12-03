@@ -243,9 +243,24 @@ pub fn continue_rebase(repo: &Repo, files: &[WorkingDirectoryFileChange], progre
     Ok(rebase_result_from(&out))
 }
 
-/// Path suitable for use inside a `sh` command line (forward slashes).
+/// A path as one single-quoted `sh` word (forward slashes). Single quotes
+/// keep `$`, backticks and `"` in the temp directory path literal.
 fn sh_path(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
+    let s = p.to_string_lossy().replace('\\', "/");
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// One rebase todo line. The SHA must be a full object id: the todo file is
+/// a script git executes (`exec` lines run shell commands), so nothing that
+/// isn't a commit id may end up there. The summary is only a comment for
+/// humans; line breaks are flattened so it can't start a new instruction.
+fn todo_line(action: &str, sha: &str, summary: &str) -> Result<String> {
+    let valid = matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid {
+        return Err(Error::Other(format!("Unexpected commit id in rebase plan: {sha:?}")));
+    }
+    let summary: String = summary.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    Ok(format!("{action} {sha} {summary}\n"))
 }
 
 /// Run an interactive rebase with a generated todo list.
@@ -265,14 +280,14 @@ fn rebase_interactive(
     let editor = match commit_message {
         Some(m) if !m.trim().is_empty() => {
             std::fs::write(&message_path, m)?;
-            Some(format!("cat \"{}\" >", sh_path(&message_path)))
+            Some(format!("cat {} >", sh_path(&message_path)))
         }
         _ => None,
     };
     // Via the environment, not `-c sequence.editor`: git prefers
     // GIT_SEQUENCE_EDITOR over the config, so a user's own setting would
     // otherwise replace our todo (squash/reorder silently doing nothing).
-    let seq_editor = format!("cat \"{}\" >", sh_path(&todo_path));
+    let seq_editor = format!("cat {} >", sh_path(&todo_path));
     let reference = last_retained_commit_ref.unwrap_or("--root");
     let mut on_line = rebase_progress_reporter(kind, title, progress);
     let mut env = editor_env(editor.as_deref());
@@ -325,7 +340,7 @@ pub fn squash(
     for commit in commits.iter().rev() {
         if to_squash_shas.contains(commit.sha.as_str()) {
             if found_onto {
-                todo.push_str(&format!("squash {} {}\n", commit.sha, commit.summary));
+                todo.push_str(&todo_line("squash", &commit.sha, &commit.summary)?);
             } else {
                 replay_at_squash.push(commit);
             }
@@ -336,7 +351,7 @@ pub fn squash(
             replay_at_squash.push(commit);
             for (j, c) in replay_at_squash.iter().enumerate() {
                 let action = if j == 0 { "pick" } else { "squash" };
-                todo.push_str(&format!("{action} {} {}\n", c.sha, c.summary));
+                todo.push_str(&todo_line(action, &c.sha, &c.summary)?);
             }
             continue;
         }
@@ -344,10 +359,10 @@ pub fn squash(
             replay_after.push(commit);
             continue;
         }
-        todo.push_str(&format!("pick {} {}\n", commit.sha, commit.summary));
+        todo.push_str(&todo_line("pick", &commit.sha, &commit.summary)?);
     }
     for c in replay_after {
-        todo.push_str(&format!("pick {} {}\n", c.sha, c.summary));
+        todo.push_str(&todo_line("pick", &c.sha, &c.summary)?);
     }
     if !found_onto {
         return Err(Error::Other("The commit to squash onto was not in the log.".into()));
@@ -377,16 +392,16 @@ pub fn reorder(
         if let Some(b) = before {
             if commit.sha == b.sha {
                 for m in &moved {
-                    todo.push_str(&format!("pick {} {}\n", m.sha, m.summary));
+                    todo.push_str(&todo_line("pick", &m.sha, &m.summary)?);
                 }
                 placed = true;
             }
         }
-        todo.push_str(&format!("pick {} {}\n", commit.sha, commit.summary));
+        todo.push_str(&todo_line("pick", &commit.sha, &commit.summary)?);
     }
     if !placed {
         for m in &moved {
-            todo.push_str(&format!("pick {} {}\n", m.sha, m.summary));
+            todo.push_str(&todo_line("pick", &m.sha, &m.summary)?);
         }
     }
     rebase_interactive(repo, &todo, last_retained_commit_ref, None, ProgressKind::Reorder, "Reordering commits", progress)

@@ -18,12 +18,17 @@ pub type DiffHighlights = Arc<Vec<Option<Segments>>>;
 
 /// Don't highlight huge diffs; it isn't worth the time.
 const MAX_HIGHLIGHT_LINES: usize = 20_000;
+/// Syntect runs on the UI thread; a single very long line (minified code in
+/// a "large" diff shown anyway) can take seconds, so such diffs stay plain.
+const MAX_HIGHLIGHT_LINE_LEN: usize = 2_000;
 
 pub struct Highlighter {
     syntaxes: SyntaxSet,
     light: Theme,
     dark: Theme,
-    cache: HashMap<(String, bool), DiffHighlights>,
+    /// `None` records that a diff isn't highlighted (plain text, unknown
+    /// syntax, too large), so that isn't re-decided every frame.
+    cache: HashMap<(String, bool), Option<DiffHighlights>>,
     /// Same results by (path, diff text) hash: a reload with unchanged
     /// content (every status refresh gives the diff a new key) reuses them
     /// instead of re-running syntect on the UI thread.
@@ -56,14 +61,24 @@ impl Highlighter {
     /// Highlights for `diff` of `path`. `key` identifies the diff content.
     pub fn highlight(&mut self, key: &str, path: &str, diff: &TextDiff, dark: bool) -> Option<DiffHighlights> {
         if let Some(h) = self.cache.get(&(key.to_string(), dark)) {
-            return Some(h.clone());
+            return h.clone();
         }
-        if diff.hunks.iter().map(|h| h.lines.len()).sum::<usize>() > MAX_HIGHLIGHT_LINES {
+        if self.cache.len() > 64 {
+            self.cache.clear();
+        }
+        let result = self.compute(path, diff, dark);
+        self.cache.insert((key.to_string(), dark), result.clone());
+        result
+    }
+
+    fn compute(&mut self, path: &str, diff: &TextDiff, dark: bool) -> Option<DiffHighlights> {
+        let too_large = diff.hunks.iter().map(|h| h.lines.len()).sum::<usize>() > MAX_HIGHLIGHT_LINES
+            || diff.hunks.iter().any(|h| h.lines.iter().any(|l| l.text.len() > MAX_HIGHLIGHT_LINE_LEN));
+        if too_large {
             return None;
         }
         let content = (content_hash(path, diff), dark);
         if let Some(h) = self.by_content.get(&content).cloned() {
-            self.cache.insert((key.to_string(), dark), h.clone());
             return Some(h);
         }
         let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -106,13 +121,9 @@ impl Highlighter {
             }
         }
         let result: DiffHighlights = Arc::new(out);
-        if self.cache.len() > 64 {
-            self.cache.clear();
-        }
         if self.by_content.len() > 64 {
             self.by_content.clear();
         }
-        self.cache.insert((key.to_string(), dark), result.clone());
         self.by_content.insert(content, result.clone());
         Some(result)
     }

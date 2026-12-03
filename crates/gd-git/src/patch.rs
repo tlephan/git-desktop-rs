@@ -3,9 +3,34 @@
 
 use gd_models::*;
 
+/// Quote a patch file name the way git does (`quote_c_style`) when it holds
+/// characters that would otherwise break the header: a newline in a file
+/// name could inject header or hunk lines into the patch given to
+/// `git apply`, and a tab would end the name early.
+fn quote_patch_name(name: &str) -> String {
+    if !name.chars().any(|c| c == '"' || c == '\\' || c.is_ascii_control()) {
+        return name.to_string();
+    }
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('"');
+    for c in name.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn format_patch_header(from: Option<&str>, to: Option<&str>) -> String {
-    let from = from.map(|p| format!("a/{p}")).unwrap_or_else(|| "/dev/null".into());
-    let to = to.map(|p| format!("b/{p}")).unwrap_or_else(|| "/dev/null".into());
+    let from = from.map(|p| quote_patch_name(&format!("a/{p}"))).unwrap_or_else(|| "/dev/null".into());
+    let to = to.map(|p| quote_patch_name(&format!("b/{p}"))).unwrap_or_else(|| "/dev/null".into());
     format!("--- {from}\n+++ {to}\n")
 }
 
@@ -231,6 +256,15 @@ mod tests {
         let file = WorkingDirectoryFileChange::new("f", AppFileStatus::plain(AppFileStatusKind::Modified, None), selection);
         let patch = format_patch(&file, &diff).unwrap();
         assert_eq!(patch, "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n\\ No newline at end of file\n");
+    }
+
+    #[test]
+    fn header_quotes_names_that_would_break_the_patch() {
+        assert_eq!(format_patch_header(Some("a b.txt"), Some("a b.txt")), "--- a/a b.txt\n+++ b/a b.txt\n");
+        assert_eq!(
+            format_patch_header(Some("x\n+++ b/evil"), Some("q\"\\\t")),
+            "--- \"a/x\\n+++ b/evil\"\n+++ \"b/q\\\"\\\\\\t\"\n"
+        );
     }
 
     #[test]

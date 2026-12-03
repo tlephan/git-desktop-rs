@@ -989,11 +989,14 @@ impl AppStore {
                     st.upstream = status.current_upstream_branch.clone();
 
                     // Preserve the user's include/exclude selection.
+                    // Indexed by id: a linear lookup per file made each
+                    // refresh O(n²) on the UI thread for large change sets.
                     let old = std::mem::take(&mut st.changes.working_directory);
+                    let mut previous: HashMap<String, DiffSelection> = old.files.into_iter().map(|f| (f.id().to_string(), f.selection)).collect();
                     let mut files = status.working_directory.files;
                     for f in files.iter_mut() {
-                        if let Some(prev) = old.find_file_with_id(f.id()) {
-                            f.selection = prev.selection.clone();
+                        if let Some(selection) = previous.remove(f.id()) {
+                            f.selection = selection;
                         }
                     }
                     st.changes.working_directory = WorkingDirectoryStatus::from_files(files);
@@ -1026,7 +1029,8 @@ impl AppStore {
 
                     // Drop selections of files that no longer exist.
                     let wd = &st.changes.working_directory;
-                    st.changes.selected_file_ids.retain(|fid| wd.find_file_with_id(fid).is_some());
+                    let ids: std::collections::HashSet<&str> = wd.files.iter().map(|f| f.id()).collect();
+                    st.changes.selected_file_ids.retain(|fid| ids.contains(fid.as_str()));
                     if st.changes.selected_file_ids.is_empty() {
                         if let Some(first) = wd.files.first() {
                             st.changes.selected_file_ids.push(first.id().to_string());
@@ -1128,7 +1132,7 @@ impl AppStore {
                         }
                         st.changes.diff = Some(LoadedDiff {
                             key: diff_key(file.id()),
-                            diff,
+                            diff: Arc::new(diff),
                         });
                     }
                     Err(e) => {
@@ -1566,7 +1570,7 @@ impl AppStore {
                 if let Some(st) = s.repo_states.get_mut(&id) {
                     st.changes.diff_loading = false;
                     if st.changes.selection == ChangesSelection::Stash {
-                        st.changes.diff = res.ok().map(|diff| LoadedDiff { key: diff_key(&key), diff });
+                        st.changes.diff = res.ok().map(|diff| LoadedDiff { key: diff_key(&key), diff: Arc::new(diff) });
                     }
                 }
             })
@@ -1688,10 +1692,10 @@ impl AppStore {
                     }
                     st.history.changeset_loading = false;
                     match res {
-                        Ok(cs) => st.history.changeset = Some(cs),
+                        Ok(cs) => st.history.changeset = Some(Arc::new(cs)),
                         Err(e) => {
                             log::error!("changed files: {e}");
-                            st.history.changeset = Some(ChangesetData::default());
+                            st.history.changeset = Some(Arc::new(ChangesetData::default()));
                         }
                     }
                     let keep = st.history.selected_file.clone().filter(|p| st.history.changeset.as_ref().map(|c| c.files.iter().any(|f| f.path() == p)).unwrap_or(false));
@@ -1729,7 +1733,7 @@ impl AppStore {
                     }
                     st.history.diff_loading = false;
                     match res {
-                        Ok(diff) => st.history.diff = Some(LoadedDiff { key: diff_key(&key), diff }),
+                        Ok(diff) => st.history.diff = Some(LoadedDiff { key: diff_key(&key), diff: Arc::new(diff) }),
                         Err(e) => {
                             log::error!("commit diff: {e}");
                             st.history.diff = None;

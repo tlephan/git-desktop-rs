@@ -5,6 +5,7 @@ use gd_git::log::ChangesetData;
 use gd_git::Repo;
 use gd_models::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// The two main tabs of a repository.
@@ -43,7 +44,9 @@ pub enum ChangesSelection {
 pub struct LoadedDiff {
     /// File id (working directory) or `<sha>:<path>` (history).
     pub key: String,
-    pub diff: Diff,
+    /// Shared: the UI clones the loaded diff every frame, and a deep copy
+    /// of a large diff (text plus every line) costs megabytes per frame.
+    pub diff: Arc<Diff>,
 }
 
 /// State of the Changes tab.
@@ -99,7 +102,8 @@ pub struct HistoryState {
     pub has_more: bool,
     /// Selected commit SHAs, newest first, contiguous in the list.
     pub selected_shas: Vec<String>,
-    pub changeset: Option<ChangesetData>,
+    /// Shared for the same reason as [`LoadedDiff::diff`].
+    pub changeset: Option<Arc<ChangesetData>>,
     pub changeset_loading: bool,
     pub selected_file: Option<String>,
     pub diff: Option<LoadedDiff>,

@@ -22,7 +22,8 @@ pub fn list_submodules(repo: &Repo) -> Result<Vec<SubmoduleEntry>> {
         return Ok(Vec::new());
     }
     // Format: [ +-U]<sha> <path> (<describe>)
-    let re = regex::Regex::new(r"^.([^ ]+) (.+?)(?: \((.+)\))?$").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^.([^ ]+) (.+?)(?: \((.+)\))?$").unwrap());
+    let re = &*RE;
     Ok(out
         .stdout_str()
         .lines()

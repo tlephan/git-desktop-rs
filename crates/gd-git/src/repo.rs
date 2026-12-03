@@ -107,7 +107,9 @@ pub fn get_repository_type(path: &Path) -> Result<RepositoryType> {
             top_level: strip_verbatim(top),
         });
     }
-    let re = regex::Regex::new(r"fatal: detected dubious ownership in repository at '(.+)'").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"fatal: detected dubious ownership in repository at '(.+)'").unwrap());
+    let re = &*RE;
     if let Some(m) = re.captures(&out.stderr) {
         return Ok(RepositoryType::Unsafe {
             path: m[1].to_string(),
