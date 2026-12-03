@@ -152,14 +152,14 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
             let f = &files[visible[vi]];
             let is_sel = !in_stash && selected.iter().any(|s| s == f.id());
             let mut checkbox_clicked = false;
-            let resp = widgets::list_row(ui, row_h, is_sel, focused, |ui, rect, fg| {
+            let resp = widgets::list_row(ui, row_h, is_sel, focused, |ui, _rect, fg| {
                 let cb = widgets::tri_checkbox(ui, include_state(f), !busy);
                 if cb.clicked() {
                     checkbox_clicked = true;
                 }
                 ui.add_space(4.0);
                 let weak = if is_sel && focused { fg.gamma_multiply(0.75) } else { p.text_secondary };
-                widgets::path_label(ui, f.path(), rect.width() - 70.0, fg, weak);
+                widgets::path_label(ui, f.path(), widgets::STATUS_BADGE_RESERVE, fg, weak);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::status_badge_in_row(ui, f.status(), fg);
                 });
@@ -647,8 +647,8 @@ fn stash_view(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, hl: &mut Hig
             ui.spacing_mut().item_spacing.y = 0.0;
             for f in &files {
                 let is_sel = selected.as_deref() == Some(f.path());
-                let resp = widgets::list_row(ui, 30.0, is_sel, true, |ui, rect, fg| {
-                    widgets::path_label(ui, f.path(), rect.width() - 40.0, fg, if is_sel { fg } else { p.text_secondary });
+                let resp = widgets::list_row(ui, 30.0, is_sel, true, |ui, _rect, fg| {
+                    widgets::path_label(ui, f.path(), widgets::STATUS_BADGE_RESERVE, fg, if is_sel { fg } else { p.text_secondary });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         widgets::status_badge_in_row(ui, f.status(), fg);
                     });

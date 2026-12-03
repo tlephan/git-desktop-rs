@@ -1,0 +1,24 @@
+# Cargo build output
+/target/
+
+# Rust tooling
+**/*.rs.bk
+*.pdb
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local environment
+.env
+.env.*
+
+# Claude Code local settings
+.claude/settings.local.json

@@ -77,23 +77,76 @@ pub fn status_label(status: &AppFileStatus) -> String {
     s
 }
 
-/// Paint a path as "dir/" (muted) + "name", truncated to fit `width`.
-pub fn path_label(ui: &mut Ui, path: &str, width: f32, strong: Color32, weak: Color32) {
+/// Width reserved after a [`path_label`] for a trailing status badge
+/// (16px icon plus item spacing).
+pub const STATUS_BADGE_RESERVE: f32 = 24.0;
+
+/// Paint a path as "dir/" (muted) + "name" in the space left in the row,
+/// minus `trailing` pixels kept free for widgets placed after it. When it
+/// doesn't fit, the directory is elided first ("apps/we…/name.ts") so the
+/// file name stays readable; the full path is shown on hover.
+///
+/// The galley is laid out and painted here rather than through
+/// `egui::Label`, which would replace the wrap width with the layout's own
+/// wrap mode (extend, in a horizontal row) and let the text run under the
+/// trailing badge.
+pub fn path_label(ui: &mut Ui, path: &str, trailing: f32, strong: Color32, weak: Color32) -> Response {
     let (dir, name) = match path.rfind('/') {
         Some(i) => (&path[..=i], &path[i + 1..]),
         None => ("", path),
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::default();
-    job.append(dir, 0.0, egui::TextFormat::simple(font.clone(), weak));
-    job.append(name, 0.0, egui::TextFormat::simple(font, strong));
-    job.wrap = egui::text::TextWrapping {
-        max_width: width.max(20.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
+    let width = (ui.available_width() - trailing).max(20.0);
+    let painter = ui.painter().clone();
+    let measure = |s: &str| painter.layout_no_wrap(s.to_owned(), font.clone(), weak).size().x;
+    let job_for = |dir: &str, name: &str, wrap: Option<f32>| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(dir, 0.0, egui::TextFormat::simple(font.clone(), weak));
+        job.append(name, 0.0, egui::TextFormat::simple(font.clone(), strong));
+        if let Some(max_width) = wrap {
+            job.wrap = egui::text::TextWrapping { max_width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        }
+        job
     };
-    ui.add(egui::Label::new(job).selectable(false));
+
+    let mut truncated = false;
+    let galley = {
+        let full = painter.layout_job(job_for(dir, name, None));
+        if full.size().x <= width {
+            full
+        } else {
+            truncated = true;
+            let name_w = measure(name);
+            const ELLIPSIS: &str = "…/";
+            if !dir.is_empty() && name_w + measure(ELLIPSIS) <= width {
+                // Longest directory prefix (in chars, < whole dir) that still
+                // fits next to the name. `starts[k]` is the byte length of
+                // the first k chars; 0 chars is known to fit.
+                let starts: Vec<usize> = dir.char_indices().map(|(i, _)| i).collect();
+                let prefix = |k: usize| format!("{}{ELLIPSIS}", &dir[..starts[k]]);
+                let (mut lo, mut hi) = (0usize, starts.len() - 1);
+                while lo < hi {
+                    let mid = (lo + hi).div_ceil(2);
+                    if measure(&prefix(mid)) + name_w <= width {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                painter.layout_job(job_for(&prefix(lo), name, None))
+            } else {
+                painter.layout_job(job_for("", name, Some(width)))
+            }
+        }
+    };
+
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    painter.galley(rect.min, galley, strong);
+    if truncated {
+        resp.on_hover_text(path)
+    } else {
+        resp
+    }
 }
 
 /// "5 minutes ago" style relative time. Port of `relative-time.tsx`.

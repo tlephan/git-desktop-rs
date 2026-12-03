@@ -279,8 +279,8 @@ impl GitDesktopApp {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let title = match self.store.selected() {
-            Some((r, _)) => format!("{} — git-desktop-rs", r.display_name()),
-            None => "git-desktop-rs".to_string(),
+            Some((r, _)) => format!("{} — Git Desktop RS", r.display_name()),
+            None => "Git Desktop RS".to_string(),
         };
         if title != self.ui.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

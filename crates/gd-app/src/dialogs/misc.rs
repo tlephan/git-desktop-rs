@@ -29,9 +29,9 @@ pub fn error(ctx: &egui::Context, title: &str, message: &str) -> bool {
 pub fn about(ctx: &egui::Context, store: &mut AppStore) -> bool {
     let mut keep = true;
     let p = Palette::current(ctx);
-    let open = window(ctx, "About git-desktop-rs", 420.0, |ui| {
+    let open = window(ctx, "About Git Desktop RS", 420.0, |ui| {
         ui.vertical_centered(|ui| {
-            ui.heading("git-desktop-rs");
+            ui.heading("Git Desktop RS");
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(6.0);
             ui.label(egui::RichText::new("A native Rust rewrite of GitHub Desktop: a local git client without account integration or telemetry.").color(p.text_secondary));
@@ -427,7 +427,7 @@ pub fn confirm(ctx: &egui::Context, store: &mut AppStore, c: &mut Confirm) -> bo
 pub fn push_needs_pull(ctx: &egui::Context, store: &mut AppStore, repo_id: u64) -> bool {
     let mut keep = true;
     let open = window(ctx, "Newer commits on remote", 440.0, |ui| {
-        ui.add(egui::Label::new("git-desktop-rs is unable to push commits to this branch because there are commits on the remote that are not present on your local branch. Fetch these new commits before pushing in order to reconcile them with your local commits.").wrap());
+        ui.add(egui::Label::new("Git Desktop RS is unable to push commits to this branch because there are commits on the remote that are not present on your local branch. Fetch these new commits before pushing in order to reconcile them with your local commits.").wrap());
         footer(ui, |ui| {
             if widgets::primary_button(ui, "Fetch", true).clicked() {
                 store.fetch(repo_id, FetchType::UserInitiatedTask);

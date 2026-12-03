@@ -491,8 +491,8 @@ pub fn content(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, hl: &mut Hi
             ui.spacing_mut().item_spacing.y = 0.0;
             for f in &cs.files[range] {
                 let is_sel = selected_file.as_deref() == Some(f.path());
-                let resp = widgets::list_row(ui, 30.0, is_sel, true, |ui, rect, fg| {
-                    widgets::path_label(ui, f.path(), rect.width() - 40.0, fg, if is_sel { fg.gamma_multiply(0.8) } else { p.text_secondary });
+                let resp = widgets::list_row(ui, 30.0, is_sel, true, |ui, _rect, fg| {
+                    widgets::path_label(ui, f.path(), widgets::STATUS_BADGE_RESERVE, fg, if is_sel { fg.gamma_multiply(0.8) } else { p.text_secondary });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         widgets::status_badge_in_row(ui, f.status(), fg);
                     });

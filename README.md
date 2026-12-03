@@ -1,4 +1,4 @@
-# git-desktop-rs
+# Git Desktop RS
 
 A native Rust rewrite of [GitHub Desktop](https://github.com/desktop/desktop) as a
 **local git client**. It keeps Desktop's workflows, layout and keyboard shortcuts, and replaces
