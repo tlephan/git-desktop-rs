@@ -665,7 +665,18 @@ fn branch_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                 let resp = widgets::list_row(ui, 32.0, is_current, false, |ui, _, fg| {
                     icons::show(ui, if is_current { Icon::Check } else { Icon::Branch }, 16.0, if is_current { p.accent } else { p.text_secondary });
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new(&b.name).color(fg));
+                    // Keep room for the trailing badge/icon so a long name is
+                    // cut with "…" instead of pushing them out of the row.
+                    let spacing = ui.spacing().item_spacing.x;
+                    let mut reserve = 0.0;
+                    if b.branch_type == BranchType::Remote {
+                        reserve += ui.painter().layout_no_wrap("remote".into(), egui::FontId::proportional(11.0), p.text_secondary).size().x + 12.0 + spacing;
+                    }
+                    if in_other_worktree.contains_key(&b.name) {
+                        reserve += 4.0 + 13.0 + spacing;
+                    }
+                    let name_w = (ui.available_width() - reserve).max(40.0);
+                    widgets::truncated_label(ui, b.name.clone(), egui::TextStyle::Body.resolve(ui.style()), fg, name_w);
                     if b.branch_type == BranchType::Remote {
                         widgets::badge(ui, "remote", p.surface, p.text_secondary);
                     }
@@ -892,11 +903,20 @@ fn worktree_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
         }
     });
     if enter {
-        if let Some(w) = first {
+        // Same as clicking the first match: a missing worktree offers removal
+        // instead of switching to a folder that no longer exists.
+        if let Some(w) = first.filter(|w| !workdir.as_deref().map(|d| w.is_at(d)).unwrap_or(false)) {
             let path = std::path::PathBuf::from(&w.path);
+            let prunable = w.is_prunable;
             uis.defer(move |s, u| {
                 u.foldout = None;
-                s.switch_worktree(id, path);
+                if prunable {
+                    if let Some(d) = dialogs::worktree::request_delete(s, id, path, None) {
+                        u.open(d);
+                    }
+                } else {
+                    s.switch_worktree(id, path);
+                }
             });
         }
     }

@@ -256,16 +256,15 @@ pub fn launch_editor(editor: &FoundEditor, target: &Path) -> std::io::Result<()>
         Command::new("open").arg("-a").arg(&editor.path).arg(target).spawn()?;
         return Ok(());
     }
-    let mut cmd = if editor.uses_shell {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(&editor.path).arg(target);
-        no_window(&mut c);
-        c
-    } else {
-        let mut c = Command::new(&editor.path);
-        c.arg(target);
-        c
-    };
+    let mut cmd = Command::new(&editor.path);
+    cmd.arg(target);
+    if editor.uses_shell {
+        // A .cmd/.bat launcher. Spawning it directly (not via `cmd /C`) lets
+        // std escape the argument for cmd.exe (Rust ≥ 1.77), so a path with
+        // spaces, `&` or `%` is passed through as one literal argument
+        // instead of being interpreted by the shell.
+        no_window(&mut cmd);
+    }
     cmd.spawn()?;
     Ok(())
 }
@@ -418,7 +417,13 @@ pub fn launch_shell(shell: &FoundShell, dir: &Path) -> std::io::Result<()> {
 pub fn show_item_in_folder(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()?;
+        use std::os::windows::process::CommandExt;
+        // Explorer only understands backslashes here (paths joined with a
+        // git-relative path contain '/'), and wants `/select,"path"` for
+        // paths with spaces. Windows paths cannot contain '"', so wrapping
+        // the path in quotes verbatim is safe.
+        let native = path.to_string_lossy().replace('/', "\\");
+        Command::new("explorer").raw_arg(format!("/select,\"{native}\"")).spawn()?;
         Ok(())
     }
     #[cfg(target_os = "macos")]

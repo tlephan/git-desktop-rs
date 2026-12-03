@@ -394,7 +394,11 @@ impl DiffSelection {
         }
         let mut found_selected = false;
         let mut found_deselected = false;
-        for i in from..from + length {
+        // Only selectable lines count: a hunk range includes its `@@` header
+        // and context lines, which would otherwise always read as "not
+        // selected" (default None) or "selected" (default All) and make a
+        // fully (de)selected hunk look Partial, so its toggle never flips.
+        for i in (from..from + length).filter(|&i| self.is_selectable(i)) {
             if self.is_selected(i) {
                 found_selected = true;
             } else {
@@ -532,6 +536,19 @@ mod tests {
         assert_eq!(sel.is_range_selected(1, 3), DiffSelectionType::Partial);
         assert_eq!(sel.is_range_selected(2, 1), DiffSelectionType::All);
         assert_eq!(sel.is_range_selected(3, 2), DiffSelectionType::None);
+    }
+
+    #[test]
+    fn hunk_range_ignores_header_and_context_lines() {
+        // Hunk: line 0 = `@@` header, 1 = context, 2-3 = changes.
+        let base = DiffSelection::from_initial_selection(DiffSelectionType::None).with_selectable_lines(selectable(&[2, 3, 6, 7]));
+        let sel = base.with_range_selection(0, 4, true);
+        assert_eq!(sel.is_range_selected(0, 4), DiffSelectionType::All);
+        let sel = sel.with_range_selection(0, 4, false);
+        assert_eq!(sel.is_range_selected(0, 4), DiffSelectionType::None);
+        let all = DiffSelection::from_initial_selection(DiffSelectionType::All).with_selectable_lines(selectable(&[2, 3, 6, 7]));
+        let sel = all.with_range_selection(0, 4, false);
+        assert_eq!(sel.is_range_selected(0, 4), DiffSelectionType::None);
     }
 
     #[test]

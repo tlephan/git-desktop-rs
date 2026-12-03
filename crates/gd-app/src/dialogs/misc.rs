@@ -464,8 +464,12 @@ pub fn conflicts(ctx: &egui::Context, store: &mut AppStore, uis: &mut UiState, r
     let unresolved = files
         .iter()
         .filter(|f| {
-            if f.status().is_manual_conflict() {
-                !resolutions.contains_key(f.path())
+            // A chosen ours/theirs version counts as resolved for files with
+            // markers too: it's applied when the operation continues.
+            if resolutions.contains_key(f.path()) {
+                false
+            } else if f.status().is_manual_conflict() {
+                true
             } else {
                 f.status().conflict.as_ref().and_then(|c| c.conflict_marker_count).unwrap_or(0) > 0
             }

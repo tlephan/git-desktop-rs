@@ -119,13 +119,35 @@ fn sanitized_repo_name(name: &str) -> String {
     s
 }
 
+/// Why a (sanitized) folder name can't be used, if it can't. `.`/`..` would
+/// resolve to the parent folder itself (and `git add .` everything in it);
+/// device names and a trailing dot don't round-trip on Windows.
+fn invalid_folder_name_reason(name: &str) -> Option<&'static str> {
+    if name.chars().all(|c| c == '.') {
+        return Some("The name can't consist only of dots.");
+    }
+    if name.ends_with('.') {
+        return Some("The name can't end with a dot.");
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0');
+    if reserved {
+        return Some("That name is reserved by Windows.");
+    }
+    None
+}
+
 /// Port of `add-repository/create-repository.tsx`.
 pub fn create(ctx: &egui::Context, store: &mut AppStore, d: &mut CreateRepoDialog) -> bool {
     let mut keep = true;
     let open = window(ctx, "Create a new repository", 480.0, |ui| {
         field(ui, "Name", &mut d.name, "repository-name");
         let sanitized = sanitized_repo_name(&d.name);
-        if !d.name.trim().is_empty() && sanitized != d.name.trim() {
+        let name_error = if sanitized.is_empty() { None } else { invalid_folder_name_reason(&sanitized) };
+        if let Some(reason) = name_error {
+            error_text(ui, reason);
+        } else if !d.name.trim().is_empty() && sanitized != d.name.trim() {
             warning_text(ui, &format!("Will be created as {sanitized}"));
         }
         field(ui, "Description", &mut d.description, "");
@@ -163,7 +185,7 @@ pub fn create(ctx: &egui::Context, store: &mut AppStore, d: &mut CreateRepoDialo
                 }
             });
         });
-        let valid = !sanitized.is_empty() && !d.path.trim().is_empty() && !already_repo;
+        let valid = !sanitized.is_empty() && name_error.is_none() && !d.path.trim().is_empty() && !already_repo;
         footer(ui, |ui| {
             if widgets::primary_button(ui, "Create repository", valid).clicked() {
                 store.create_repository(CreateRepositoryOptions {

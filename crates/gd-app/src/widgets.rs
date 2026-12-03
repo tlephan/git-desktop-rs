@@ -436,8 +436,17 @@ pub fn row_label(resp: &Response, selected: bool, label: impl Into<String>) {
 pub fn short_path(path: &str, max_chars: usize) -> String {
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
     let mut s = path.to_string();
-    if !home.is_empty() && gd_models::paths_equal(std::path::Path::new(&s[..s.len().min(home.len())]), std::path::Path::new(&home)) && s.is_char_boundary(home.len().min(s.len())) {
-        s = format!("~{}", &s[home.len().min(s.len())..]);
+    // Check the char boundary before slicing (a multi-byte path would panic
+    // otherwise), and require a separator after the prefix so `C:\Users\ann2`
+    // isn't shown as `~2` for home `C:\Users\ann`.
+    let n = home.len();
+    if !home.is_empty()
+        && s.len() >= n
+        && s.is_char_boundary(n)
+        && matches!(s[n..].chars().next(), None | Some('/') | Some('\\'))
+        && gd_models::paths_equal(std::path::Path::new(&s[..n]), std::path::Path::new(&home))
+    {
+        s = format!("~{}", &s[n..]);
     }
     let n = s.chars().count();
     if n > max_chars && max_chars > 1 {

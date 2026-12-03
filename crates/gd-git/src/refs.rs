@@ -520,18 +520,22 @@ pub fn get_remotes(repo: &Repo) -> Result<Vec<Remote>> {
     let out = git(["remote", "-v"], &repo.workdir, "getRemotes")?;
     let mut remotes: Vec<Remote> = Vec::new();
     for line in out.stdout_str().lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(name), Some(url), Some(kind)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if kind == "(fetch)" && !remotes.iter().any(|r| r.name == name) {
-            remotes.push(Remote {
-                name: name.into(),
-                url: url.into(),
-            });
+        if let Some((name, url)) = parse_remote_line(line) {
+            if !remotes.iter().any(|r| r.name == name) {
+                remotes.push(Remote { name: name.into(), url: url.into() });
+            }
         }
     }
     Ok(remotes)
+}
+
+/// Parse a `git remote -v` fetch line: `name\turl (fetch)`, optionally
+/// followed by ` [filter]` for partial clones. The URL may contain spaces
+/// (local paths), so it's everything up to the last " (fetch)".
+fn parse_remote_line(line: &str) -> Option<(&str, &str)> {
+    let (name, rest) = line.split_once('\t')?;
+    let url = &rest[..rest.rfind(" (fetch)")?];
+    (!name.is_empty() && !url.is_empty()).then_some((name, url))
 }
 
 pub fn add_remote(repo: &Repo, name: &str, url: &str) -> Result<()> {
@@ -603,4 +607,17 @@ pub fn validate_new_branch_name(name: &str, existing: &[Branch]) -> std::result:
 /// Ensure an operation error is surfaced with the git description.
 pub fn into_message(e: &Error) -> String {
     e.to_string()
+}
+
+#[cfg(test)]
+mod remote_line_tests {
+    use super::parse_remote_line;
+
+    #[test]
+    fn parses_remote_lines() {
+        assert_eq!(parse_remote_line("origin\thttps://h/o/r.git (fetch)"), Some(("origin", "https://h/o/r.git")));
+        assert_eq!(parse_remote_line("origin\tD:/My Repos/proj.git (fetch)"), Some(("origin", "D:/My Repos/proj.git")));
+        assert_eq!(parse_remote_line("origin\thttps://h/o/r.git (fetch) [blob:none]"), Some(("origin", "https://h/o/r.git")));
+        assert_eq!(parse_remote_line("origin\thttps://h/o/r.git (push)"), None);
+    }
 }

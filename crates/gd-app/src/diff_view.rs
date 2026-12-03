@@ -406,14 +406,18 @@ fn text_diff(
 
     // Finish a drag selection.
     let mut event = None;
+    // A drag that belongs to another (or a reloaded) diff is dropped, whether
+    // or not this diff is selectable; otherwise it would block clicks and
+    // keep requesting repaints.
+    if vs.drag.as_ref().is_some_and(|d| d.key != key) || selection.is_none() {
+        vs.drag = None;
+    }
     if let (Some(drag), Some(sel)) = (&vs.drag, selection) {
-        if drag.key == key && ui.input(|i| i.pointer.any_released()) {
+        if ui.input(|i| i.pointer.any_released()) {
             let (a, b) = (drag.start.min(drag.current), drag.start.max(drag.current));
             event = Some(DiffEvent::Select(sel.with_range_selection(a, b - a + 1, drag.select)));
             vs.drag = None;
         }
-    } else if vs.drag.as_ref().map(|d| d.key != key).unwrap_or(false) {
-        vs.drag = None;
     }
     let drag = vs.drag.clone().filter(|d| d.key == key);
     let is_selected = |idx: usize| -> bool {
@@ -431,7 +435,11 @@ fn text_diff(
     };
 
     let mut actions: Vec<RowAction> = Vec::new();
-    let scroll_id = egui::Id::unique(("diff-scroll", key.split(':').next().unwrap_or(key)));
+    // Keys are "<what>#<load generation>". Without the generation the key
+    // still names the file (and commit), so each file gets its own scroll
+    // position and a reload of the same file (status refresh) keeps it.
+    let stable_key = key.rsplit_once('#').map(|(base, _)| base).unwrap_or(key);
+    let scroll_id = egui::Id::unique(("diff-scroll", stable_key));
 
     match opts.mode {
         DiffMode::Unified => {
@@ -504,7 +512,7 @@ fn text_diff(
                             if in_handle {
                                 actions.push(RowAction::ToggleHunk(hunk.unified_diff_start, hunk.lines.len()));
                             } else if in_gutter && selectable {
-                                actions.push(RowAction::StartDrag(idx, !is_selected(idx)));
+                                actions.push(line_action(resp.drag_started(), idx, !is_selected(idx)));
                             }
                         }
                     }
@@ -599,7 +607,7 @@ fn text_diff(
                                     if num_rect.contains(pos) && selectable {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                         if resp.drag_started() || (resp.clicked() && vs.drag.is_none()) {
-                                            actions.push(RowAction::StartDrag(idx, !is_selected(idx)));
+                                            actions.push(line_action(resp.drag_started(), idx, !is_selected(idx)));
                                         }
                                     }
                                 }
@@ -642,6 +650,9 @@ fn text_diff(
                     let all = sel.is_range_selected(start, len) == DiffSelectionType::All;
                     event = Some(DiffEvent::Select(sel.with_range_selection(start, len, !all)));
                 }
+                RowAction::ToggleLine(idx, select) => {
+                    event = Some(DiffEvent::Select(sel.with_line_selection(idx, select)));
+                }
                 RowAction::StartDrag(idx, select) => {
                     vs.drag = Some(Drag {
                         key: key.to_string(),
@@ -668,8 +679,22 @@ fn text_diff(
     event
 }
 
+/// A press on a line's gutter: a drag starts a range selection that is
+/// applied on release; a plain click (reported by egui on the release frame,
+/// without `drag_started`) toggles the line right away. Deferring the click
+/// to a "drag" would apply it only at the *next* release, so e.g. a commit
+/// clicked meanwhile would still include the line.
+fn line_action(drag_started: bool, idx: usize, select: bool) -> RowAction {
+    if drag_started {
+        RowAction::StartDrag(idx, select)
+    } else {
+        RowAction::ToggleLine(idx, select)
+    }
+}
+
 enum RowAction {
     ToggleHunk(usize, usize),
+    ToggleLine(usize, bool),
     StartDrag(usize, bool),
     DragOver(usize),
     DiscardRange(usize, usize),

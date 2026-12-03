@@ -122,7 +122,9 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
     let focused = uis.list_focus == ListFocus::Changes;
 
     // Keyboard navigation (Up/Down, Space toggles inclusion).
-    if focused && ui.ctx().memory(|m| m.focused().is_none()) && !visible.is_empty() {
+    // Dialogs are non-modal windows: Space/arrows must not act on the list
+    // behind one.
+    if focused && uis.dialogs.is_empty() && uis.foldout.is_none() && ui.ctx().memory(|m| m.focused().is_none()) && !visible.is_empty() {
         let pos = selected.first().and_then(|s| visible.iter().position(|i| files[*i].id() == s));
         let mv = ui.input(|i| if i.key_pressed(Key::ArrowDown) { 1 } else if i.key_pressed(Key::ArrowUp) { -1 } else { 0 });
         if mv != 0 {
@@ -184,7 +186,9 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                     uis.changes_anchor = Some(vi);
                     s
                 } else if mods.shift {
-                    let anchor = uis.changes_anchor.unwrap_or(vi).min(visible.len() - 1);
+                    // Only trust the anchor (an index into the list as it was
+                    // shown) if it still points at a selected file.
+                    let anchor = uis.changes_anchor.filter(|&a| visible.get(a).is_some_and(|&fi| selected.iter().any(|s| s == files[fi].id()))).unwrap_or(vi);
                     let (a, b) = (anchor.min(vi), anchor.max(vi));
                     (a..=b).map(|i| files[visible[i]].id().to_string()).collect()
                 } else {
@@ -202,20 +206,26 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                 let fid = f.id().to_string();
                 uis.defer(move |s, _| s.select_changed_files(id, vec![fid]));
             }
-            let targets: Vec<WorkingDirectoryFileChange> = if is_sel && selected.len() > 1 {
-                files.iter().filter(|x| selected.iter().any(|s| s == x.id())).cloned().collect()
-            } else {
-                vec![f.clone()]
+            let targets = || -> Vec<WorkingDirectoryFileChange> {
+                if is_sel && selected.len() > 1 {
+                    let set: std::collections::HashSet<&str> = selected.iter().map(String::as_str).collect();
+                    files.iter().filter(|x| set.contains(x.id())).cloned().collect()
+                } else {
+                    vec![f.clone()]
+                }
             };
             file_context_menu(&resp, uis, id, &workdir, f, targets);
         }
     });
 }
 
-fn file_context_menu(resp: &egui::Response, uis: &mut UiState, id: u64, workdir: &std::path::Path, f: &WorkingDirectoryFileChange, targets: Vec<WorkingDirectoryFileChange>) {
+/// `targets` builds the files the menu acts on; it runs only while the menu
+/// is open, not for every selected row each frame.
+fn file_context_menu(resp: &egui::Response, uis: &mut UiState, id: u64, workdir: &std::path::Path, f: &WorkingDirectoryFileChange, targets: impl FnOnce() -> Vec<WorkingDirectoryFileChange>) {
     let path = f.path().to_string();
     let abs = workdir.join(&path);
     resp.context_menu(|ui| {
+        let targets = targets();
         let n = targets.len();
         let label = if n > 1 { format!("Discard {n} selected changes…") } else { "Discard changes…".to_string() };
         if ui.button(label).clicked() {
@@ -304,12 +314,10 @@ fn commit_form(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
         .conflicted_files()
         .filter(|f| {
             let markers = f.status().conflict.as_ref().and_then(|c| c.conflict_marker_count).unwrap_or(0);
+            // A chosen ours/theirs version resolves the file (applied on
+            // continue), with or without conflict markers.
             let manual = st.changes.manual_resolutions.contains_key(f.path());
-            if f.status().is_manual_conflict() {
-                !manual
-            } else {
-                markers > 0
-            }
+            !manual && (f.status().is_manual_conflict() || markers > 0)
         })
         .count();
     let busy = st.is_busy();

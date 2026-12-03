@@ -42,7 +42,7 @@ pub const CLONE_STEPS: &[ProgressStep] = &[
     ProgressStep { title: "remote: Compressing objects", weight: 0.1 },
     ProgressStep { title: "Receiving objects", weight: 0.6 },
     ProgressStep { title: "Resolving deltas", weight: 0.1 },
-    ProgressStep { title: "Checking out files", weight: 0.2 },
+    ProgressStep { title: "Updating files", weight: 0.2 },
 ];
 
 pub const FETCH_STEPS: &[ProgressStep] = &[
@@ -57,10 +57,17 @@ pub const PUSH_STEPS: &[ProgressStep] = &[
     ProgressStep { title: "remote: Resolving deltas", weight: 0.1 },
 ];
 
-pub const CHECKOUT_STEPS: &[ProgressStep] = &[
-    ProgressStep { title: "Checking out files", weight: 1.0 },
-    ProgressStep { title: "Updating files", weight: 1.0 },
-];
+pub const CHECKOUT_STEPS: &[ProgressStep] = &[ProgressStep { title: "Updating files", weight: 1.0 }];
+
+/// Older git calls the checkout phase "Checking out files"; newer git
+/// "Updating files". Both map to the "Updating files" step.
+fn step_title(title: &str) -> &str {
+    if title.starts_with("Checking out files") {
+        "Updating files"
+    } else {
+        title
+    }
+}
 
 /// Accumulates weighted progress across the steps of an operation.
 pub struct GitProgressParser {
@@ -82,7 +89,8 @@ impl GitProgressParser {
     /// belongs to one of the known steps.
     pub fn parse(&mut self, line: &str) -> Option<f32> {
         let p = parse_progress_line(line)?;
-        let idx = self.steps.iter().position(|s| p.title.starts_with(s.title))?;
+        let title = step_title(&p.title);
+        let idx = self.steps.iter().position(|s| title.starts_with(s.title))?;
         if idx < self.last_step {
             return None;
         }
@@ -119,5 +127,16 @@ mod tests {
         let v = parser.parse("Receiving objects:  50% (5/10)").unwrap();
         assert!((v - 0.45).abs() < 1e-6);
         assert_eq!(parser.parse("garbage"), None);
+    }
+
+    #[test]
+    fn checkout_phase_counts_under_both_names() {
+        let mut clone = GitProgressParser::new(CLONE_STEPS);
+        let v = clone.parse("Updating files:  50% (5/10)").unwrap();
+        assert!((v - 0.9).abs() < 1e-6);
+        let mut checkout = GitProgressParser::new(CHECKOUT_STEPS);
+        assert_eq!(checkout.parse("Updating files:  10% (1/10)"), Some(0.1));
+        let mut old = GitProgressParser::new(CHECKOUT_STEPS);
+        assert_eq!(old.parse("Checking out files:  50% (5/10)"), Some(0.5));
     }
 }

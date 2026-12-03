@@ -67,18 +67,27 @@ pub fn add_worktree(ctx: &egui::Context, store: &mut AppStore, d: &mut AddWorktr
         field(ui, "Branch", &mut d.branch, if placeholder.is_empty() { "branch name" } else { placeholder.as_str() });
 
         let name = d.name.trim();
-        let full_path = (!name.is_empty() && !d.parent.trim().is_empty()).then(|| PathBuf::from(d.parent.trim()).join(name));
+        let name_ok = is_valid_folder_name(name);
+        let full_path = (name_ok && !d.parent.trim().is_empty()).then(|| PathBuf::from(d.parent.trim()).join(name));
         let effective = if d.branch.trim().is_empty() { placeholder.clone() } else { d.branch.trim().to_string() };
         let plan = match branches.iter().find(|b| b.name == effective) {
-            Some(b) if b.branch_type == BranchType::Remote => Some(BranchPlan::Remote {
-                local: b.name_without_remote().to_string(),
-                remote: b.name.clone(),
-            }),
+            Some(b) if b.branch_type == BranchType::Remote => {
+                // A local branch already tracking it (or with its name) is
+                // checked out as is; `-b <name>` would fail on it.
+                let local = b.name_without_remote();
+                match branches.iter().find(|l| l.branch_type == BranchType::Local && (l.upstream.as_deref() == Some(b.name.as_str()) || l.name == local)) {
+                    Some(l) => Some(BranchPlan::Existing(l.name.clone())),
+                    None => Some(BranchPlan::Remote { local: local.to_string(), remote: b.name.clone() }),
+                }
+            }
             Some(b) => Some(BranchPlan::Existing(b.name.clone())),
             None if effective.is_empty() => None,
             None => Some(BranchPlan::New(effective.clone())),
         };
         let mut problem: Option<String> = None;
+        if !name.is_empty() && !name_ok {
+            problem = Some("Enter a folder name without path separators or reserved characters.".into());
+        }
         if let Some(fp) = &full_path {
             if fp.exists() && fp.read_dir().map(|mut r| r.next().is_some()).unwrap_or(true) {
                 problem = Some(format!("{} already exists and is not empty.", fp.display()));
@@ -127,6 +136,13 @@ pub fn add_worktree(ctx: &egui::Context, store: &mut AppStore, d: &mut AddWorktr
         });
     });
     keep && open
+}
+
+/// A worktree folder name must be a single path component: no separators
+/// (which would escape or replace the parent folder), no characters Windows
+/// rejects, and not `.`/`..`.
+fn is_valid_folder_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) && name != "." && name != ".."
 }
 
 fn folder_name(path: &Path) -> String {
@@ -218,7 +234,7 @@ pub fn rename_worktree(ctx: &egui::Context, store: &mut AppStore, repo_id: u64, 
     let open = window(ctx, "Rename worktree", 420.0, |ui| {
         field(ui, "Name", name, &current);
         let trimmed = name.trim();
-        let invalid = trimmed.is_empty() || trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || trimmed == "." || trimmed == "..";
+        let invalid = !is_valid_folder_name(trimmed);
         let target = path.parent().map(|p| p.join(trimmed));
         let exists = !invalid && trimmed != current && target.as_ref().map(|t| t.exists()).unwrap_or(false);
         if !trimmed.is_empty() && invalid {

@@ -295,12 +295,11 @@ impl GitDesktopApp {
         let c = Modifiers::COMMAND;
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
         let mut actions: Vec<MenuAction> = Vec::new();
-        if pressed(Modifiers::NONE, Key::Escape) {
-            if self.ui.foldout.is_some() {
-                self.ui.foldout = None;
-            } else if !self.ui.dialogs.is_empty() {
-                self.ui.dialogs.pop();
-            }
+        // Escape with a dialog open is left for the dialog's window (see
+        // `dialogs::window`), so it closes through the dialog's own close
+        // path (e.g. Welcome records that it was shown).
+        if self.ui.foldout.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.ui.foldout = None;
         }
         if !self.ui.dialogs.is_empty() {
             return;
@@ -328,8 +327,12 @@ impl GitDesktopApp {
         if pressed(ca, Key::W) {
             actions.push(MenuAction::WorktreeList);
         }
+        // consume_shortcut ignores an extra Alt, and AltGr arrives as Ctrl+Alt
+        // on Windows: without this, typing a Polish n-acute (AltGr+N) in the
+        // commit message would open "New repository".
+        let alt = ctx.input(|i| i.modifiers.alt);
         for (k, a) in shifted {
-            if pressed(cs, k) {
+            if !alt && pressed(cs, k) {
                 actions.push(a);
             }
         }
@@ -349,7 +352,7 @@ impl GitDesktopApp {
             (Key::Num0, MenuAction::ZoomReset),
         ];
         for (k, a) in plain {
-            if pressed(c, k) {
+            if !alt && pressed(c, k) {
                 actions.push(a);
             }
         }

@@ -269,15 +269,20 @@ fn rebase_interactive(
         }
         _ => None,
     };
-    let seq_editor = format!("sequence.editor=cat \"{}\" >", sh_path(&todo_path));
+    // Via the environment, not `-c sequence.editor`: git prefers
+    // GIT_SEQUENCE_EDITOR over the config, so a user's own setting would
+    // otherwise replace our todo (squash/reorder silently doing nothing).
+    let seq_editor = format!("cat \"{}\" >", sh_path(&todo_path));
     let reference = last_retained_commit_ref.unwrap_or("--root");
     let mut on_line = rebase_progress_reporter(kind, title, progress);
+    let mut env = editor_env(editor.as_deref());
+    env.push(("GIT_SEQUENCE_EDITOR".into(), seq_editor.into()));
     let out = git_with(
-        ["-c", &seq_editor, "-c", "rebase.backend=merge", "rebase", "-i", reference],
+        ["-c", "rebase.backend=merge", "rebase", "-i", reference],
         &repo.workdir,
         "rebaseInteractive",
         GitOptions {
-            env: editor_env(editor.as_deref()),
+            env,
             expected_errors: REBASE_EXPECTED,
             success_exit_codes: Some(REBASE_SUCCESS),
             on_stderr_line: Some(&mut on_line),

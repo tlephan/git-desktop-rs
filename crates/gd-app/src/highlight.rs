@@ -24,6 +24,18 @@ pub struct Highlighter {
     light: Theme,
     dark: Theme,
     cache: HashMap<(String, bool), DiffHighlights>,
+    /// Same results by (path, diff text) hash: a reload with unchanged
+    /// content (every status refresh gives the diff a new key) reuses them
+    /// instead of re-running syntect on the UI thread.
+    by_content: HashMap<(u64, bool), DiffHighlights>,
+}
+
+fn content_hash(path: &str, diff: &TextDiff) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    diff.text.hash(&mut h);
+    h.finish()
 }
 
 impl Highlighter {
@@ -37,6 +49,7 @@ impl Highlighter {
             light,
             dark,
             cache: HashMap::new(),
+            by_content: HashMap::new(),
         }
     }
 
@@ -47,6 +60,11 @@ impl Highlighter {
         }
         if diff.hunks.iter().map(|h| h.lines.len()).sum::<usize>() > MAX_HIGHLIGHT_LINES {
             return None;
+        }
+        let content = (content_hash(path, diff), dark);
+        if let Some(h) = self.by_content.get(&content).cloned() {
+            self.cache.insert((key.to_string(), dark), h.clone());
+            return Some(h);
         }
         let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
         let file_name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -91,7 +109,11 @@ impl Highlighter {
         if self.cache.len() > 64 {
             self.cache.clear();
         }
+        if self.by_content.len() > 64 {
+            self.by_content.clear();
+        }
         self.cache.insert((key.to_string(), dark), result.clone());
+        self.by_content.insert(content, result.clone());
         Some(result)
     }
 }

@@ -156,6 +156,11 @@ fn base_command(cwd: &Path) -> Command {
     // Never block waiting for a terminal prompt; there is no terminal.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("TERM", "dumb");
+    // Error detection matches git's English messages; with a translated
+    // git (e.g. LANG=de_DE) known errors would go unrecognised. LANGUAGE only
+    // affects message catalogs and wins over LC_ALL/LANG for them, so the
+    // rest of the user's locale (encodings seen by hooks) is left alone.
+    cmd.env("LANGUAGE", "en_US:en");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -163,6 +168,19 @@ fn base_command(cwd: &Path) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Mask the userinfo of a URL-like argument: `https://u:t@h/p` →
+/// `https://***@h/p`. Other arguments are returned unchanged.
+fn redact_url_credentials(arg: &str) -> String {
+    if let Some(scheme_end) = arg.find("://") {
+        let rest = &arg[scheme_end + 3..];
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        if let Some(at) = rest[..authority_end].rfind('@') {
+            return format!("{}://***{}", &arg[..scheme_end], &rest[at..]);
+        }
+    }
+    arg.to_string()
 }
 
 /// Run git with default options.
@@ -181,10 +199,12 @@ where
     S: AsRef<OsStr>,
 {
     let args: Vec<OsString> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    // Used for logs and error messages, so credentials embedded in a URL
+    // (`https://user:token@host/...`) are masked.
     let command_line = format!(
         "git {}",
         args.iter()
-            .map(|a| a.to_string_lossy())
+            .map(|a| redact_url_credentials(&a.to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" ")
     );
@@ -295,14 +315,18 @@ where
         }
     }
 
-    let status = child.wait()?;
-    let stdout = stdout_thread.join().unwrap_or_default();
-    if let Some(t) = stdin_thread {
-        let _ = t.join();
-    }
+    let status = child.wait();
+    // Stop the watchdog as soon as git has exited, so a cancel arriving while
+    // the pipe threads finish neither reports a finished operation as
+    // cancelled nor kills a PID that is no longer ours.
     if let Some((done, handle)) = watchdog {
         done.store(true, Ordering::SeqCst);
         let _ = handle.join();
+    }
+    let status = status?;
+    let stdout = stdout_thread.join().unwrap_or_default();
+    if let Some(t) = stdin_thread {
+        let _ = t.join();
     }
 
     if cancelled_flag.load(Ordering::SeqCst) {
@@ -409,4 +433,17 @@ pub fn split_nul(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Lossy UTF-8 conversion helper.
 pub fn lossy(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact_url_credentials;
+
+    #[test]
+    fn masks_userinfo_only() {
+        assert_eq!(redact_url_credentials("https://user:tok@github.com/o/r.git"), "https://***@github.com/o/r.git");
+        assert_eq!(redact_url_credentials("https://github.com/o/r.git"), "https://github.com/o/r.git");
+        assert_eq!(redact_url_credentials("git@github.com:o/r.git"), "git@github.com:o/r.git");
+        assert_eq!(redact_url_credentials("--depth"), "--depth");
+    }
 }

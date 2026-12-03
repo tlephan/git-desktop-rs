@@ -221,7 +221,8 @@ pub fn choose(ctx: &egui::Context, store: &mut AppStore, id: u64, purpose: &mut 
                     let resp = widgets::list_row(ui, 30.0, is_sel, true, |ui, _, fg| {
                         crate::icons::show(ui, crate::icons::Icon::Branch, 16.0, if is_sel { fg } else { p.text_secondary });
                         ui.add_space(2.0);
-                        ui.label(egui::RichText::new(&b.name).color(fg));
+                        let w = ui.available_width();
+                        widgets::truncated_label(ui, b.name.clone(), egui::TextStyle::Body.resolve(ui.style()), fg, w);
                     });
                     if resp.clicked() {
                         *selected = Some(b.name.clone());

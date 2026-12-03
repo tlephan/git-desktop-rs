@@ -93,6 +93,9 @@ impl ChangesState {
 pub struct HistoryState {
     pub commits: Vec<Commit>,
     pub loading: bool,
+    /// A first-page reload was requested while a load was in flight; it runs
+    /// when that load finishes.
+    pub reload_requested: bool,
     pub has_more: bool,
     /// Selected commit SHAs, newest first, contiguous in the list.
     pub selected_shas: Vec<String>,
@@ -106,6 +109,9 @@ pub struct HistoryState {
     pub search_results: Option<Vec<Commit>>,
     /// Comparing against another branch (Desktop's compare view).
     pub compare: Option<CompareState>,
+    /// Bumped whenever the compare view is requested or cleared, so a compare
+    /// result that arrives late doesn't bring back a closed/outdated view.
+    pub compare_request: u64,
 }
 
 /// Port of `ICompareState` (simplified): commits ahead/behind another branch.

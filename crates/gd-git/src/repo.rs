@@ -131,7 +131,15 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
 
 /// Is the given path the top level of a git repository?
 pub fn is_git_repository(path: &Path) -> bool {
-    matches!(get_repository_type(path), Ok(RepositoryType::Regular { .. }))
+    match get_repository_type(path) {
+        // A subfolder of another repository also resolves as Regular; only
+        // the repository's own top level counts.
+        Ok(RepositoryType::Regular { top_level }) => {
+            let here = std::fs::canonicalize(path).map(strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
+            here == top_level
+        }
+        _ => false,
+    }
 }
 
 /// Resolve a revision to a SHA. Returns `None` if it doesn't exist.

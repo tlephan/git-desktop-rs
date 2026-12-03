@@ -106,7 +106,8 @@ pub fn append_ignore_rules(repo: &Repo, patterns: &[String]) -> Result<()> {
 pub fn ignore_path(repo: &Repo, path: &str) -> Result<()> {
     append_ignore_rules(repo, &[escape_gitignore_entry(path)])?;
     git_with(
-        ["rm", "--cached", "-q", "--ignore-unmatch", "--", path],
+        // Literal pathspec: `a[1].txt` must not also untrack `a1.txt`.
+        ["rm", "--cached", "-q", "--ignore-unmatch", "--", &crate::diff::literal_pathspec(path)],
         &repo.workdir,
         "untrackIgnored",
         GitOptions {
@@ -274,7 +275,7 @@ pub fn install_lfs_hooks(repo: &Repo, force: bool) -> Result<()> {
 
 /// Whether `path` is tracked by LFS.
 pub fn is_tracked_by_lfs(repo: &Repo, path: &str) -> Result<bool> {
-    let out = git(["check-attr", "filter", path], &repo.workdir, "checkAttrForLFS")?;
+    let out = git(["check-attr", "filter", "--", path], &repo.workdir, "checkAttrForLFS")?;
     Ok(out.stdout_str().trim_end().ends_with(": filter: lfs"))
 }
 

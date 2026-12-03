@@ -122,7 +122,9 @@ fn render(ctx: &egui::Context, store: &mut AppStore, uis: &mut UiState, d: &mut 
 /// user closed it.
 pub(crate) fn window(ctx: &egui::Context, title: &str, width: f32, add_contents: impl FnOnce(&mut Ui)) -> bool {
     let p = Palette::current(ctx);
-    let mut open = true;
+    // Only the top-most dialog is rendered each frame, so Escape belongs to
+    // it; treat it like the close button so the dialog's close logic runs.
+    let mut open = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     egui::Window::new(title)
         .id(egui::Id::unique(("dialog", title)))
         .title_bar(false)
@@ -198,7 +200,15 @@ pub(crate) fn nav_divider(ui: &mut Ui, x: f32) {
     ui.painter().vline(x, r.y_range(), egui::Stroke::new(1.0f32, p.border_muted));
 }
 
-/// Was Enter pressed (outside a multi-line editor)?
+/// Was Enter pressed to submit the dialog? Only when nothing or a text field
+/// has keyboard focus: with a button focused (Tab to Cancel, "Choose…"),
+/// Enter activates that button and must not also submit.
 pub(crate) fn enter_pressed(ui: &Ui) -> bool {
-    ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+    if !ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+        return false;
+    }
+    match ui.ctx().memory(|m| m.focused()) {
+        None => true,
+        Some(id) => egui::TextEdit::load_state(ui.ctx(), id).is_some(),
+    }
 }

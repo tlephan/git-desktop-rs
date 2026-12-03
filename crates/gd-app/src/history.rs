@@ -64,7 +64,11 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
             });
         } else {
             let resp = widgets::search_input(ui, &mut uis.compare_filter, "Select branch to compare…", ui.available_width());
-            if uis.show_compare_list && !resp.has_focus() && uis.compare_filter.is_empty() {
+            // Grab focus when the picker opens, but never take it from another
+            // field (a dialog or foldout drawn later in the frame would lose
+            // every keystroke to this one).
+            let nothing_focused = ui.ctx().memory(|m| m.focused().is_none());
+            if uis.show_compare_list && nothing_focused && uis.dialogs.is_empty() && uis.foldout.is_none() && uis.compare_filter.is_empty() {
                 resp.request_focus();
             }
             if resp.gained_focus() {
@@ -90,7 +94,8 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                 let resp = widgets::list_row(ui, 30.0, false, false, |ui, _, fg| {
                     icons::show(ui, Icon::Branch, 16.0, p.text_secondary);
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new(&b.name).color(fg));
+                    let w = ui.available_width();
+                    widgets::truncated_label(ui, b.name.clone(), egui::TextStyle::Body.resolve(ui.style()), fg, w);
                 });
                 if resp.clicked() {
                     uis.show_compare_list = false;
@@ -171,7 +176,8 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
     }
 
     // Keyboard navigation.
-    if focused && ui.ctx().memory(|m| m.focused().is_none()) {
+    // Dialogs are non-modal windows: keys must not move the list behind one.
+    if focused && uis.dialogs.is_empty() && uis.foldout.is_none() && ui.ctx().memory(|m| m.focused().is_none()) {
         let pos = selected.first().and_then(|s| commits.iter().position(|c| &c.sha == s));
         let mv = ui.input(|i| if i.key_pressed(Key::ArrowDown) { 1 } else if i.key_pressed(Key::ArrowUp) { -1 } else { 0 });
         if mv != 0 {
@@ -243,7 +249,10 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                 uis.list_focus = ListFocus::History;
                 let mods = ui.input(|i| i.modifiers);
                 let new_sel: Vec<String> = if mods.shift {
-                    let anchor = uis.history_anchor.unwrap_or(i).min(commits.len() - 1);
+                    // The anchor is an index into the list shown when it was
+                    // set; only trust it if it still points at a selected
+                    // commit (the list may have been filtered or reloaded).
+                    let anchor = uis.history_anchor.filter(|&a| commits.get(a).is_some_and(|c| selected.contains(&c.sha))).unwrap_or(i);
                     let (a, b) = (anchor.min(i), anchor.max(i));
                     commits[a..=b].iter().map(|c| c.sha.clone()).collect()
                 } else if mods.command {
@@ -267,7 +276,15 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                 let sha = c.sha.clone();
                 uis.defer(move |s, _| s.select_commits(id, vec![sha]));
             }
-            let sel_commits: Vec<Commit> = if is_sel && selected.len() > 1 { commits.iter().filter(|x| selected.contains(&x.sha)).cloned().collect() } else { vec![c.clone()] };
+            // Built only while the menu is open (not per selected row per frame).
+            let sel_commits = || -> Vec<Commit> {
+                if is_sel && selected.len() > 1 {
+                    let set: std::collections::HashSet<&str> = selected.iter().map(String::as_str).collect();
+                    commits.iter().filter(|x| set.contains(x.sha.as_str())).cloned().collect()
+                } else {
+                    vec![c.clone()]
+                }
+            };
             commit_context_menu(&resp, uis, id, c, i, is_main, is_unpushed, sel_commits, current_branch.as_ref(), web.as_deref(), busy);
         }
     });
@@ -277,11 +294,12 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn commit_context_menu(resp: &egui::Response, uis: &mut UiState, id: u64, c: &Commit, index: usize, is_main: bool, unpushed: bool, selection: Vec<Commit>, current: Option<&Branch>, web: Option<&str>, busy: bool) {
+fn commit_context_menu(resp: &egui::Response, uis: &mut UiState, id: u64, c: &Commit, index: usize, is_main: bool, unpushed: bool, selection: impl FnOnce() -> Vec<Commit>, current: Option<&Branch>, web: Option<&str>, busy: bool) {
     let commit = c.clone();
     let current = current.cloned();
     let web = web.map(|w| w.to_string());
     resp.context_menu(|ui| {
+        let selection = selection();
         if selection.len() > 1 {
             let n = selection.len();
             let contiguous = is_main;
@@ -543,6 +561,10 @@ pub fn content(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, hl: &mut Hi
                 s.select_history_file(id, p2);
             });
         }
+        // While another file's diff loads, don't show the previous file's
+        // diff under this file's header (keys are "<shas>:<path>#<gen>").
+        let expected_key = format!("{}:{}", shas.join(","), path);
+        let loaded = loaded.filter(|d| d.key.rsplit_once('#').map(|(base, _)| base) == Some(expected_key.as_str()));
         match loaded {
             Some(d) => {
                 let opts = diff_options(&store.preferences);

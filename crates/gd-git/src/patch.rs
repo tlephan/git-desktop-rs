@@ -72,6 +72,24 @@ pub fn format_patch(file: &WorkingDirectoryFileChange, diff: &TextDiff) -> Optio
                     if is_new {
                         continue;
                     }
+                    let selected_add_follows = || {
+                        hunk.lines.iter().enumerate().skip(line_index + 1).any(|(i, l)| l.line_type == DiffLineType::Add && file.selection.is_selected(hunk.unified_diff_start + i))
+                    };
+                    if line.no_trailing_newline && selected_add_follows() {
+                        // The old file's last line (no newline) is kept, but
+                        // selected lines are added after it: as context it
+                        // would keep its "no newline" marker and the next
+                        // line would be glued onto it. Re-add it with a
+                        // newline instead.
+                        buf.push('-');
+                        buf.push_str(line.content());
+                        buf.push_str("\n\\ No newline at end of file\n+");
+                        buf.push_str(line.content());
+                        buf.push('\n');
+                        old_count += 1;
+                        new_count += 1;
+                        continue;
+                    }
                     // Unselected deletion: keep the line as context.
                     buf.push(' ');
                     buf.push_str(line.content());
@@ -199,6 +217,20 @@ mod tests {
         let file = WorkingDirectoryFileChange::new("f", AppFileStatus::plain(AppFileStatusKind::Modified, None), selection);
         let patch = format_patch(&file, &diff).unwrap();
         assert_eq!(patch, "--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@\n a\n b\n+B\n c\n");
+    }
+
+    #[test]
+    fn unselected_last_line_without_newline_is_readded_before_selected_lines() {
+        // HEAD: "a\nb" (no newline); working copy: "a\nb\nc" (no newline).
+        let raw = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n\\ No newline at end of file\n";
+        let diff = text_diff(raw);
+        // Lines: 0 @@, 1 " a", 2 "-b", 3 "+b", 4 "+c". Stage only "+c".
+        let selection = DiffSelection::from_initial_selection(DiffSelectionType::None)
+            .with_selectable_lines(diff.selectable_lines())
+            .with_line_selection(4, true);
+        let file = WorkingDirectoryFileChange::new("f", AppFileStatus::plain(AppFileStatusKind::Modified, None), selection);
+        let patch = format_patch(&file, &diff).unwrap();
+        assert_eq!(patch, "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n\\ No newline at end of file\n");
     }
 
     #[test]

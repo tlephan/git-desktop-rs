@@ -482,7 +482,10 @@ pub fn get_commit_range_diff(
     newest: &str,
     hide_whitespace: bool,
 ) -> Result<Diff> {
-    let base = format!("{oldest}^");
+    // The file list (`get_commit_range_changed_files`) already resolved the
+    // base: `oldest^`, or the empty tree when `oldest` is the root commit
+    // (where `oldest^` doesn't exist).
+    let base = if file.parent_commitish.is_empty() { format!("{oldest}^") } else { file.parent_commitish.clone() };
     let mut args: Vec<String> = vec!["diff".into(), base.clone(), newest.into()];
     if hide_whitespace {
         args.push("-w".into());

@@ -32,6 +32,7 @@ pub enum RetryAction {
     Fetch,
     Pull,
     Push { force: bool },
+    PushTags,
     Clone { url: String, path: PathBuf },
 }
 
@@ -205,13 +206,48 @@ impl AppStore {
         let w = self.worker(repo_id, queue);
         let gen = self.generation(repo_id);
         let _ = w.send(Box::new(move || {
-            let update = job();
-            Box::new(move |s: &mut AppStore| {
-                if s.generation(repo_id) == gen {
-                    update(s);
+            // Catch panics here (not only in the worker) so the busy flags the
+            // caller set before queueing the job are cleared; otherwise one
+            // panic would leave the repository stuck "in progress" for the
+            // rest of the session.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+                Ok(update) => Box::new(move |s: &mut AppStore| {
+                    if s.generation(repo_id) == gen {
+                        update(s);
+                    }
+                }) as Update,
+                Err(panic) => {
+                    let msg = panic
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "unknown panic".into());
+                    log::error!("background job for repository {repo_id} panicked: {msg}");
+                    Box::new(move |s: &mut AppStore| {
+                        if s.generation(repo_id) == gen {
+                            s.clear_busy_state(repo_id);
+                        }
+                        s.push_error("Unexpected error", &msg);
+                    }) as Update
                 }
-            }) as Update
+            }
         }));
+    }
+
+    /// Reset every "in progress" flag of a repository after a background job
+    /// died without running its own completion code.
+    fn clear_busy_state(&mut self, repo_id: u64) {
+        if let Some(st) = self.repo_states.get_mut(&repo_id) {
+            st.operation = None;
+            st.changes.is_committing = false;
+            st.changes.diff_loading = false;
+            st.status_refresh_pending = false;
+            st.status_refresh_requested_again = false;
+            st.history.loading = false;
+            st.history.reload_requested = false;
+            st.history.changeset_loading = false;
+            st.history.diff_loading = false;
+        }
     }
 
     fn generation(&self, repo_id: u64) -> u64 {
@@ -782,7 +818,11 @@ impl AppStore {
 
     /// Clone a repository by URL. Port of `CloningRepositoriesStore.clone`.
     pub fn clone_repository(&mut self, url: String, path: PathBuf) {
-        let clone_id = self.next_repo_id + 10_000 + self.cloning.len() as u64;
+        // Unique per clone, even while others are in flight or after one
+        // finished (a length-based id could repeat and merge two entries).
+        // Kept far above repository ids.
+        static NEXT_CLONE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
+        let clone_id = NEXT_CLONE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.cloning.push(CloningRepository {
             id: clone_id,
             url: url.clone(),
@@ -843,6 +883,7 @@ impl AppStore {
             (RetryAction::Fetch, Some(id)) => self.fetch(id, FetchType::UserInitiatedTask),
             (RetryAction::Pull, Some(id)) => self.pull(id),
             (RetryAction::Push { force }, Some(id)) => self.push(id, force),
+            (RetryAction::PushTags, Some(id)) => self.push_tags(id),
             _ => {}
         }
     }
@@ -916,6 +957,8 @@ impl AppStore {
     fn apply_status(&mut self, id: u64, status: gd_git::Result<Option<StatusResult>>) {
         let mut reload_diff = None;
         let mut again = false;
+        let mut head_moved = false;
+        let mut tip_moved = false;
         {
             let Some(st) = self.repo_states.get_mut(&id) else { return };
             st.status_refresh_pending = false;
@@ -923,10 +966,23 @@ impl AppStore {
             match status {
                 Ok(Some(status)) => {
                     st.status_loaded = true;
+                    // HEAD now points somewhere else than the stored tip (e.g.
+                    // `git checkout` in a terminal): patching the SHA would
+                    // pair the old branch name with the new commit, so reload
+                    // branches/tip/history instead.
+                    head_moved = match &st.tip {
+                        Tip::Valid { branch } => status.current_branch.as_deref() != Some(branch.name.as_str()),
+                        Tip::Detached { current_sha } => status.current_branch.is_some() || status.current_tip.as_deref() != Some(current_sha.as_str()),
+                        Tip::Unborn { .. } => status.current_tip.is_some(),
+                        Tip::Unknown => false,
+                    };
                     // Fast-path tip info from status headers.
                     if let Tip::Valid { branch } = &mut st.tip {
                         if let Some(sha) = &status.current_tip {
-                            branch.tip_sha = sha.clone();
+                            if !head_moved && branch.tip_sha != *sha {
+                                tip_moved = !branch.tip_sha.is_empty();
+                                branch.tip_sha = sha.clone();
+                            }
                         }
                     }
                     st.ahead_behind = status.branch_ahead_behind;
@@ -994,8 +1050,21 @@ impl AppStore {
         if let Some(file) = reload_diff {
             self.load_working_diff(id, file);
         }
-        if again {
-            self.refresh_status(id);
+        if head_moved {
+            if let Some(st) = self.repo_states.get_mut(&id) {
+                st.history.compare = None;
+                st.history.compare_request += 1;
+            }
+            self.full_refresh(id);
+            self.load_history(id, false);
+        } else {
+            if tip_moved {
+                // A commit, reset or pull made outside the app.
+                self.load_history(id, false);
+            }
+            if again {
+                self.refresh_status(id);
+            }
         }
     }
 
@@ -1403,11 +1472,16 @@ impl AppStore {
         let existing = st.changes.stash_entry.as_ref().map(|e| e.stash_sha.clone());
         let untracked: Vec<WorkingDirectoryFileChange> = st.changes.working_directory.files.iter().filter(|f| f.status().kind == AppFileStatusKind::Untracked).cloned().collect();
         self.run(id, Queue::Write, move || {
-            let res = (|| {
-                if let Some(sha) = existing {
+            // Create the new entry first and drop the previous one only once
+            // that succeeded, so a failed stash never loses the old entry.
+            // (`drop_stash_entry` finds the entry by SHA, so the index shift
+            // from the new entry doesn't matter.)
+            let res = (|| -> gd_git::Result<bool> {
+                let created = gd_git::stash::create_desktop_stash_entry(&repo, &branch, &untracked)?;
+                if let (true, Some(sha)) = (created, existing) {
                     gd_git::stash::drop_stash_entry(&repo, &sha)?;
                 }
-                gd_git::stash::create_desktop_stash_entry(&repo, &branch, &untracked)
+                Ok(created)
             })();
             Box::new(move |s: &mut AppStore| {
                 if let Err(e) = res {
@@ -1520,6 +1594,11 @@ impl AppStore {
         let Some(repo) = self.handle(id) else { return };
         let Some(st) = self.repo_states.get_mut(&id) else { return };
         if st.history.loading {
+            // Don't drop a reload (e.g. after a commit or checkout) just
+            // because a page is loading: run it once that load finishes.
+            if !more {
+                st.history.reload_requested = true;
+            }
             return;
         }
         st.history.loading = true;
@@ -1528,9 +1607,14 @@ impl AppStore {
             let res = gd_git::log::get_commits(&repo, Some("HEAD"), Some(COMMIT_BATCH_SIZE), Some(skip), &[]);
             Box::new(move |s: &mut AppStore| {
                 let mut select_first = None;
+                let mut reload = false;
                 if let Some(st) = s.repo_states.get_mut(&id) {
                     st.history.loading = false;
+                    reload = std::mem::take(&mut st.history.reload_requested);
                     match res {
+                        // A next page computed against the old HEAD; the
+                        // pending reload replaces the list anyway.
+                        Ok(_) if more && reload => {}
                         Ok(commits) => {
                             st.history.has_more = commits.len() == COMMIT_BATCH_SIZE;
                             if more {
@@ -1550,6 +1634,9 @@ impl AppStore {
                 if let Some(sha) = select_first {
                     s.select_commits(id, vec![sha]);
                 }
+                if reload {
+                    s.load_history(id, false);
+                }
             })
         });
     }
@@ -1567,14 +1654,24 @@ impl AppStore {
             return;
         }
         // Determine oldest/newest by position in the list.
-        let positions: Vec<usize> = shas.iter().filter_map(|sha| st.history.commits.iter().chain(st.history.search_results.iter().flatten()).position(|c| &c.sha == sha)).collect();
-        let (newest, oldest) = if shas.len() == 1 || positions.len() != shas.len() {
-            (shas[0].clone(), shas[shas.len() - 1].clone())
+        // Positions must come from one list (search results or the loaded
+        // history), since they index into it.
+        let span_in = |list: &[Commit]| -> Option<(String, String)> {
+            let positions: Option<Vec<usize>> = shas.iter().map(|sha| list.iter().position(|c| &c.sha == sha)).collect();
+            let positions = positions?;
+            let min = *positions.iter().min()?;
+            let max = *positions.iter().max()?;
+            Some((list[min].sha.clone(), list[max].sha.clone()))
+        };
+        let (newest, oldest) = if shas.len() == 1 {
+            (shas[0].clone(), shas[0].clone())
         } else {
-            let list: Vec<&Commit> = st.history.commits.iter().collect();
-            let min = *positions.iter().min().unwrap();
-            let max = *positions.iter().max().unwrap();
-            (list.get(min).map(|c| c.sha.clone()).unwrap_or(shas[0].clone()), list.get(max).map(|c| c.sha.clone()).unwrap_or(shas[0].clone()))
+            st.history
+                .search_results
+                .as_deref()
+                .and_then(span_in)
+                .or_else(|| span_in(&st.history.commits))
+                .unwrap_or_else(|| (shas[0].clone(), shas[shas.len() - 1].clone()))
         };
         let multiple = shas.len() > 1;
         self.run(id, Queue::Read, move || {
@@ -1668,10 +1765,11 @@ impl AppStore {
     /// Compare the current branch with another (Desktop's compare view).
     pub fn compare_with_branch(&mut self, id: u64, branch: Option<Branch>) {
         let Some(repo) = self.handle(id) else { return };
+        let Some(st) = self.repo_states.get_mut(&id) else { return };
+        st.history.compare_request += 1;
+        let request = st.history.compare_request;
         let Some(branch) = branch else {
-            if let Some(st) = self.repo_states.get_mut(&id) {
-                st.history.compare = None;
-            }
+            st.history.compare = None;
             return;
         };
         self.run(id, Queue::Read, move || {
@@ -1679,7 +1777,7 @@ impl AppStore {
             let behind = gd_git::log::get_commits(&repo, Some(&format!("HEAD..{}", branch.name)), Some(250), None, &[]).unwrap_or_default();
             let preview = gd_git::multi::determine_merge_ability(&repo, "HEAD", &branch.name).unwrap_or(MergeTreeResult::Invalid);
             Box::new(move |s: &mut AppStore| {
-                if let Some(st) = s.repo_states.get_mut(&id) {
+                if let Some(st) = s.repo_states.get_mut(&id).filter(|st| st.history.compare_request == request) {
                     st.history.compare = Some(CompareState {
                         branch,
                         show_behind: !behind.is_empty() && ahead.is_empty(),
@@ -1906,10 +2004,11 @@ impl AppStore {
             let res = (|| {
                 if strategy == UncommittedChangesStrategy::StashOnCurrentBranch && has_changes {
                     if let Some(cur) = &current {
-                        if let Some(sha) = existing_stash {
+                        // New entry first; drop the old one only on success.
+                        let created = gd_git::stash::create_desktop_stash_entry(&repo, cur, &untracked)?;
+                        if let (true, Some(sha)) = (created, existing_stash) {
                             gd_git::stash::drop_stash_entry(&repo, &sha)?;
                         }
-                        gd_git::stash::create_desktop_stash_entry(&repo, cur, &untracked)?;
                     }
                 }
                 gd_git::refs::checkout_branch(&repo, &branch, Some(&*sink))
@@ -1925,6 +2024,7 @@ impl AppStore {
                 }
                 if let Some(st) = s.repo_states.get_mut(&id) {
                     st.history.compare = None;
+                    st.history.compare_request += 1;
                     st.last_commit_undoable = None;
                 }
                 s.full_refresh(id);
@@ -2146,6 +2246,7 @@ impl AppStore {
             RetryAction::Fetch => "Fetch failed",
             RetryAction::Pull => "Pull failed",
             RetryAction::Push { .. } => "Push failed",
+            RetryAction::PushTags => "Pushing tags failed",
             RetryAction::Clone { .. } => "Clone failed",
         };
         self.push_error(title, &err_string(&e));
@@ -2283,7 +2384,7 @@ impl AppStore {
             );
             Box::new(move |s: &mut AppStore| match res {
                 Ok(_) => s.toast("Pushed tags"),
-                Err(e) => s.handle_network_error(id, e, RetryAction::Push { force: false }, false),
+                Err(e) => s.handle_network_error(id, e, RetryAction::PushTags, false),
             })
         });
     }

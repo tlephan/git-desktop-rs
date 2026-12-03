@@ -19,7 +19,12 @@ pub fn data_dir() -> PathBuf {
 fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     match std::fs::read_to_string(path) {
         Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-            log::error!("Failed to parse {}: {e}", path.display());
+            // The defaults will be saved over this file later, so keep a copy
+            // of what couldn't be read (a hand edit, a newer version's format,
+            // a torn write) instead of losing it.
+            let backup = path.with_extension("json.corrupt");
+            let kept = std::fs::copy(path, &backup).is_ok();
+            log::error!("Failed to parse {}: {e}{}", path.display(), if kept { format!(" (kept a copy at {})", backup.display()) } else { String::new() });
             T::default()
         }),
         Err(_) => T::default(),
@@ -33,11 +38,22 @@ fn save_json<T: Serialize>(path: &Path, value: &T) {
     match serde_json::to_string_pretty(value) {
         Ok(s) => {
             // Write atomically: temp file then rename.
+            // Flush the temp file before the rename so a crash or power loss
+            // can't leave a renamed-but-empty file behind.
             let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                if let Err(e) = std::fs::rename(&tmp, path) {
-                    log::error!("Failed to save {}: {e}", path.display());
+            let written = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(s.as_bytes())?;
+                f.sync_all()
+            })();
+            match written {
+                Ok(()) => {
+                    if let Err(e) = std::fs::rename(&tmp, path) {
+                        log::error!("Failed to save {}: {e}", path.display());
+                    }
                 }
+                Err(e) => log::error!("Failed to write {}: {e}", tmp.display()),
             }
         }
         Err(e) => log::error!("Failed to serialize {}: {e}", path.display()),
@@ -45,6 +61,7 @@ fn save_json<T: Serialize>(path: &Path, value: &T) {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RepositoriesFile {
     pub next_id: u64,
     pub repositories: Vec<Repository>,
