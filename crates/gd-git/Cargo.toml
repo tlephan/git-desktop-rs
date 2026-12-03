@@ -4,6 +4,7 @@ description = "Git layer for git-desktop-rs (port of GitHub Desktop app/src/lib/
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 gd-models.workspace = true

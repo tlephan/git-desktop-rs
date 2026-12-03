@@ -22,6 +22,10 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    env:
+      # Line tables are enough for backtraces and make linking and the cache
+      # much smaller.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       # The repository uses SHA-256 object ids. actions/checkout always creates
       # a SHA-1 repository and can't fetch it, so check out by hand.
@@ -43,15 +47,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Keep compiled dependencies even when a test fails.
+          cache-on-failure: true
 
       - name: Git version
         run: git --version
 
+      # Cargo.toml builds dependencies at opt-level 2 even in debug, which makes
+      # the app responsive locally but a cold CI build about 2.5x slower. Tests
+      # don't need it. Both steps must pass the same flags, or `cargo test`
+      # rebuilds everything.
       - name: Build
-        run: cargo build --workspace --all-targets --locked
+        run: cargo build --workspace --all-targets --locked --config "profile.dev.package.'*'.opt-level=0"
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --config "profile.dev.package.'*'.opt-level=0"
 
   clippy:
     name: Clippy

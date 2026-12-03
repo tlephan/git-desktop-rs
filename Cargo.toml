@@ -12,14 +12,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.95"
-description = "A native Rust rewrite of GitHub Desktop (local git client)"
 
 [workspace.dependencies]
 gd-models = { path = "crates/gd-models" }
 gd-git = { path = "crates/gd-git" }
 gd-core = { path = "crates/gd-core" }
 
-anyhow = "1.0.105"
 thiserror = "2.0.21"
 log = "0.4.35"
 env_logger = "0.11.12"

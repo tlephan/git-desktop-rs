@@ -4,6 +4,7 @@ description = "Application state and stores for git-desktop-rs (port of GitHub D
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 gd-models.workspace = true

@@ -4,6 +4,7 @@ description = "Domain models for git-desktop-rs (port of GitHub Desktop app/src/
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 serde.workspace = true
