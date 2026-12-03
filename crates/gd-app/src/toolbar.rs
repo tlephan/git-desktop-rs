@@ -498,9 +498,9 @@ fn repository_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                     let (icon, color) = if r.missing { (Icon::Alert, if selected { fg } else { p.status_conflicted }) } else { (Icon::Repo, if selected { fg } else { p.text_secondary }) };
                     icons::show(ui, icon, 16.0, color);
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new(r.display_name()).color(fg));
+                    // Right-side indicators first; `x` ends at their left edge.
+                    let mut x = rect.right() - 12.0;
                     if let Some(st) = st {
-                        let mut x = rect.right() - 12.0;
                         if let Some(ab) = st.ahead_behind {
                             for (n, arrow) in [(ab.behind, Icon::ArrowDown), (ab.ahead, Icon::ArrowUp)] {
                                 if n == 0 {
@@ -515,8 +515,12 @@ fn repository_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                         }
                         if !st.changes.working_directory.files.is_empty() {
                             ui.painter().circle_filled(egui::pos2(x - 5.0, rect.center().y), 4.0, if selected { Color32::WHITE } else { p.accent });
+                            x -= 10.0;
                         }
                     }
+                    let name_w = (x - 8.0 - ui.cursor().left()).max(40.0);
+                    let name_font = egui::TextStyle::Body.resolve(ui.style());
+                    widgets::truncated_label(ui, r.display_name(), name_font, fg, name_w);
                 });
                 widgets::row_label(&resp, selected, format!("Repository {}", r.display_name()));
                 let rid = r.id;
@@ -786,27 +790,37 @@ fn worktree_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                     };
                     icons::show(ui, icon, 16.0, color);
                     ui.add_space(2.0);
+
+                    // Branch / commit description on the right, capped so a
+                    // long branch name can't take the whole row.
+                    let desc_icon = if w.is_detached { Icon::Commit } else { Icon::Branch };
+                    let g = widgets::truncated_galley(ui, w.description(), FontId::proportional(11.5), p.text_secondary, (rect.width() * 0.45).max(60.0));
+                    let x = rect.right() - 12.0 - g.size().x;
+                    let y = rect.center().y;
+                    icons::paint_centered(ui, desc_icon, egui::pos2(x - 9.0, y), 12.0, p.text_secondary);
+                    ui.painter().galley(egui::pos2(x, y - g.size().y / 2.0), g, p.text_secondary);
+                    // Name and path get what's left: up to the description's
+                    // icon (15px left of `x`) minus a gap.
+                    let text_w = (x - 15.0 - 12.0 - ui.cursor().left()).max(40.0);
+
                     ui.vertical(|ui| {
                         ui.add_space(5.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(w.display_name()).color(fg));
-                            if w.is_prunable {
-                                ui.label(egui::RichText::new("(missing)").size(11.5).color(p.text_secondary));
-                            }
-                            if w.is_locked {
-                                ui.label(egui::RichText::new("locked").size(11.0).color(p.text_secondary)).on_hover_text("This worktree is locked");
+                            let badge_font = FontId::proportional(11.0);
+                            let badges: Vec<&str> = [w.is_prunable.then_some("(missing)"), w.is_locked.then_some("locked")].into_iter().flatten().collect();
+                            let badges_w: f32 = badges.iter().map(|b| ui.painter().layout_no_wrap(b.to_string(), badge_font.clone(), p.text_secondary).size().x + ui.spacing().item_spacing.x).sum();
+                            let name_font = egui::TextStyle::Body.resolve(ui.style());
+                            widgets::truncated_label(ui, w.display_name(), name_font, fg, text_w - badges_w).on_hover_text(w.display_name());
+                            for b in badges {
+                                let r = ui.label(egui::RichText::new(b).font(badge_font.clone()).color(p.text_secondary));
+                                if b == "locked" {
+                                    r.on_hover_text("This worktree is locked");
+                                }
                             }
                         });
-                        let max_chars = ((rect.width() - 170.0) / 6.0).max(12.0) as usize;
-                        ui.label(egui::RichText::new(widgets::short_path(&w.path, max_chars)).size(11.0).color(if is_current { fg } else { p.text_secondary })).on_hover_text(&w.path);
+                        let max_chars = (text_w / 6.0).max(12.0) as usize;
+                        widgets::truncated_label(ui, widgets::short_path(&w.path, max_chars), FontId::proportional(11.0), if is_current { fg } else { p.text_secondary }, text_w).on_hover_text(&w.path);
                     });
-                    let desc = w.description();
-                    let icon = if w.is_detached { Icon::Commit } else { Icon::Branch };
-                    let g = ui.painter().layout_no_wrap(desc, FontId::proportional(11.5), p.text_secondary);
-                    let x = rect.right() - 12.0 - g.size().x;
-                    let y = rect.center().y;
-                    icons::paint_centered(ui, icon, egui::pos2(x - 9.0, y), 12.0, p.text_secondary);
-                    ui.painter().galley(egui::pos2(x, y - g.size().y / 2.0), g, p.text_secondary);
                 });
                 widgets::row_label(&resp, is_current, format!("Worktree {} ({})", w.display_name(), w.description()));
                 let path = std::path::PathBuf::from(&w.path);

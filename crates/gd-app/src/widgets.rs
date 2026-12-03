@@ -77,6 +77,22 @@ pub fn status_label(status: &AppFileStatus) -> String {
     s
 }
 
+/// Lay out `text` on one row, cut with "…" to at most `max_width`.
+pub fn truncated_galley(ui: &Ui, text: impl Into<String>, font: FontId, color: Color32, max_width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.painter().layout_job(job)
+}
+
+/// A one-line label that never grows past `max_width` (truncated with "…").
+/// Unlike `egui::Label`, the width limit holds inside horizontal layouts.
+pub fn truncated_label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32, max_width: f32) -> Response {
+    let galley = truncated_galley(ui, text, font, color, max_width);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    resp
+}
+
 /// Width reserved after a [`path_label`] for a trailing status badge
 /// (16px icon plus item spacing).
 pub const STATUS_BADGE_RESERVE: f32 = 24.0;

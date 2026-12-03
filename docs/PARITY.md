@@ -31,7 +31,7 @@ analytics. Everything else is in scope for parity.
 | `lib/app-state.ts` | `gd-core/src/repo_state.rs` | ✅ | |
 | `lib/local-storage.ts`, preferences | `persist.rs`, `gd-models/src/preferences.rs` | ✅ | |
 | `lib/trampoline/*`, `ask-pass/*` | `main.rs --askpass`, `gd-git/src/core.rs` | 🟡 | Username/password prompt; SSH host-key prompts are declined (uses `known_hosts`) |
-| `cli/*` (`github` CLI) | `git-desktop <path>` | 🟡 | Opens or adds a repository; no shell CLI installer |
+| `cli/*` (`github` CLI) | `git-desktop-rs <path>` | 🟡 | Opens or adds a repository; no shell CLI installer |
 | `lib/stores/{accounts,sign-in,api-repositories,pull-request,commit-status,issues,alive,notifications}-store.ts`, `lib/api.ts`, `lib/http.ts` | – | 🚫 | GitHub integration |
 
 ## Git layer (`lib/git` → `gd-git`)

@@ -58,7 +58,7 @@ codebase.
 | `crates/gd-models` | Plain data types (status, diff, branch, commit, …) | `app/src/models` |
 | `crates/gd-git` | Git operations by spawning the `git` CLI, plus output parsers | `app/src/lib/git`, `dugite` |
 | `crates/gd-core` | App state, per-repository background workers, persistence, integrations | `app/src/lib/stores`, `ui/dispatcher` |
-| `crates/gd-app` | egui UI and the `git-desktop` binary | `app/src/ui`, `main-process` |
+| `crates/gd-app` | egui UI and the `git-desktop-rs` binary | `app/src/ui`, `main-process` |
 
 ### Why it's faster
 
@@ -79,13 +79,13 @@ codebase.
 ## Build and run
 
 ```sh
-cargo run -p gd-app --release            # builds and starts `git-desktop`
+cargo run -p gd-app --release            # builds and starts `git-desktop-rs`
 cargo run -p gd-app --release -- <path>  # open/add a repository on launch
 cargo test --workspace                   # unit + git integration tests (needs git)
 cargo build -p gd-app --release          # release binary only
 ```
 
-The release binary is `target/release/git-desktop.exe` on Windows (`git-desktop` elsewhere).
+The release binary is `target/release/git-desktop-rs.exe` on Windows (`git-desktop-rs` elsewhere).
 On Windows the C runtime is linked statically (see `.cargo/config.toml`), so the `.exe`
 runs on its own without the Visual C++ Redistributable. Git still has to be installed.
 

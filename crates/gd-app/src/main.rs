@@ -51,7 +51,7 @@ fn main() -> eframe::Result<()> {
         gd_git::core::set_askpass_path(Some(exe));
     }
 
-    // `git-desktop <path>` opens (adding if necessary) a repository, like
+    // `git-desktop-rs <path>` opens (adding if necessary) a repository, like
     // Desktop's `github <path>` CLI.
     let open_path = args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from).map(|p| std::fs::canonicalize(&p).map(gd_git::repo::strip_verbatim).unwrap_or(p));
 
