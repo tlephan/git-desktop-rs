@@ -810,7 +810,7 @@ fn worktree_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                             let badges: Vec<&str> = [w.is_prunable.then_some("(missing)"), w.is_locked.then_some("locked")].into_iter().flatten().collect();
                             let badges_w: f32 = badges.iter().map(|b| ui.painter().layout_no_wrap(b.to_string(), badge_font.clone(), p.text_secondary).size().x + ui.spacing().item_spacing.x).sum();
                             let name_font = egui::TextStyle::Body.resolve(ui.style());
-                            widgets::truncated_label(ui, w.display_name(), name_font, fg, text_w - badges_w).on_hover_text(w.display_name());
+                            widgets::truncated_label(ui, w.display_name(), name_font, fg, text_w - badges_w);
                             for b in badges {
                                 let r = ui.label(egui::RichText::new(b).font(badge_font.clone()).color(p.text_secondary));
                                 if b == "locked" {
@@ -819,7 +819,9 @@ fn worktree_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                             }
                         });
                         let max_chars = (text_w / 6.0).max(12.0) as usize;
-                        widgets::truncated_label(ui, widgets::short_path(&w.path, max_chars), FontId::proportional(11.0), if is_current { fg } else { p.text_secondary }, text_w).on_hover_text(&w.path);
+                        let path_color = if is_current { fg } else { p.text_secondary };
+                        let path_galley = widgets::truncated_galley(ui, widgets::short_path(&w.path, max_chars), FontId::proportional(11.0), path_color, text_w);
+                        widgets::show_galley(ui, path_galley, path_color).on_hover_text(&w.path);
                     });
                 });
                 widgets::row_label(&resp, is_current, format!("Worktree {} ({})", w.display_name(), w.description()));

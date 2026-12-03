@@ -84,13 +84,26 @@ pub fn truncated_galley(ui: &Ui, text: impl Into<String>, font: FontId, color: C
     ui.painter().layout_job(job)
 }
 
-/// A one-line label that never grows past `max_width` (truncated with "…").
-/// Unlike `egui::Label`, the width limit holds inside horizontal layouts.
-pub fn truncated_label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32, max_width: f32) -> Response {
-    let galley = truncated_galley(ui, text, font, color, max_width);
+/// Allocate exactly the galley's size at the cursor and paint it there.
+pub fn show_galley(ui: &mut Ui, galley: std::sync::Arc<egui::Galley>, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
     resp
+}
+
+/// A one-line label that never grows past `max_width` (truncated with "…").
+/// Unlike `egui::Label`, the width limit holds inside horizontal layouts.
+/// When the text is cut, hovering it shows the full text.
+pub fn truncated_label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32, max_width: f32) -> Response {
+    let text = text.into();
+    let galley = truncated_galley(ui, text.clone(), font, color, max_width);
+    let elided = galley.elided;
+    let resp = show_galley(ui, galley, color);
+    if elided {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
 }
 
 /// Width reserved after a [`path_label`] for a trailing status badge
@@ -156,8 +169,7 @@ pub fn path_label(ui: &mut Ui, path: &str, trailing: f32, strong: Color32, weak:
         }
     };
 
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    painter.galley(rect.min, galley, strong);
+    let resp = show_galley(ui, galley, strong);
     if truncated {
         resp.on_hover_text(path)
     } else {
