@@ -3,7 +3,7 @@
 //! welcome, preferences, generic-git-auth, multi-commit-operation,
 //! merge-conflicts, discard-changes, ...}`.
 
-use super::{enter_pressed, error_text, footer, window, Confirm, Dialog};
+use super::{enter_pressed, error_text, footer, warning_text, window, Confirm, Dialog};
 use crate::app::UiState;
 use crate::theme::Palette;
 use crate::widgets;
@@ -295,6 +295,9 @@ pub fn auth(ctx: &egui::Context, store: &mut AppStore, repo_id: Option<u64>, hos
     let open = window(ctx, "Authentication failed", 420.0, |ui| {
         ui.label(format!("We were unable to authenticate with {host}. Please enter your username and password to try again."));
         ui.label(egui::RichText::new("Credentials are kept in memory for this session only. For HTTPS hosts that use tokens, use a personal access token as the password.").small().color(p.text_secondary));
+        if host.starts_with("http://") {
+            warning_text(ui, "This remote uses unencrypted HTTP: the username and password are sent in clear text.");
+        }
         ui.add_space(6.0);
         super::field(ui, "Username", username, "");
         ui.label("Password");
@@ -309,7 +312,7 @@ pub fn auth(ctx: &egui::Context, store: &mut AppStore, repo_id: Option<u64>, hos
                     gd_git::Credentials {
                         username: username.clone(),
                         password: password.clone(),
-                        host: host.to_string(),
+                        origin: host.to_string(),
                     },
                     retry.clone(),
                 );

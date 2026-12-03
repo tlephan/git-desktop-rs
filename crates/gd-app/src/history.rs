@@ -12,6 +12,7 @@ use crate::widgets;
 use egui::{Key, Ui};
 use gd_core::AppStore;
 use gd_models::*;
+use std::collections::{HashMap, HashSet};
 
 /// Which commit list the sidebar shows.
 fn current_list(st: &gd_core::RepositoryState) -> (&[Commit], bool) {
@@ -158,6 +159,9 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
 
     let (commits, is_main) = current_list(st);
     let selected = st.history.selected_shas.clone();
+    // Rows check membership every frame; a set keeps that O(1) per row even
+    // with a large multi-selection.
+    let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
     let ahead = if is_main && st.current_branch().map(|b| b.upstream.is_some()).unwrap_or(false) { st.ahead_behind.map(|a| a.ahead).unwrap_or(0) } else { 0 };
     let unpublished = is_main && st.current_branch().map(|b| b.upstream.is_none()).unwrap_or(false) && st.remote.is_some();
     let has_more = is_main && st.history.has_more;
@@ -193,14 +197,14 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
 
     let row_h = 52.0;
     let mut want_more = false;
-    egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(ui, row_h, commits.len(), |ui, range| {
+    crate::widgets::show_rows(ui, egui::ScrollArea::vertical().auto_shrink([false; 2]), row_h, commits.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if range.end + 20 >= commits.len() && has_more && !loading {
             want_more = true;
         }
         for i in range {
             let c = &commits[i];
-            let is_sel = selected.iter().any(|s| s == &c.sha);
+            let is_sel = selected_set.contains(c.sha.as_str());
             let is_unpushed = i < ahead || unpublished;
             let resp = widgets::list_row(ui, row_h, is_sel, focused, |ui, rect, fg| {
                 let weak = if is_sel && focused { fg.gamma_multiply(0.8) } else { p.text_secondary };
@@ -252,7 +256,7 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                     // The anchor is an index into the list shown when it was
                     // set; only trust it if it still points at a selected
                     // commit (the list may have been filtered or reloaded).
-                    let anchor = uis.history_anchor.filter(|&a| commits.get(a).is_some_and(|c| selected.contains(&c.sha))).unwrap_or(i);
+                    let anchor = uis.history_anchor.filter(|&a| commits.get(a).is_some_and(|c| selected_set.contains(c.sha.as_str()))).unwrap_or(i);
                     let (a, b) = (anchor.min(i), anchor.max(i));
                     commits[a..=b].iter().map(|c| c.sha.clone()).collect()
                 } else if mods.command {
@@ -279,8 +283,7 @@ pub fn sidebar(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
             // Built only while the menu is open (not per selected row per frame).
             let sel_commits = || -> Vec<Commit> {
                 if is_sel && selected.len() > 1 {
-                    let set: std::collections::HashSet<&str> = selected.iter().map(String::as_str).collect();
-                    commits.iter().filter(|x| set.contains(x.sha.as_str())).cloned().collect()
+                    commits.iter().filter(|x| selected_set.contains(x.sha.as_str())).cloned().collect()
                 } else {
                     vec![c.clone()]
                 }
@@ -428,16 +431,25 @@ pub fn content(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, hl: &mut Hi
         widgets::placeholder(ui, Icon::Commit, "No commit selected");
         return;
     }
-    let find = |sha: &str| -> Option<Commit> {
+    let all = || {
         st.history
             .commits
             .iter()
             .chain(st.history.search_results.iter().flatten())
             .chain(st.history.compare.iter().flat_map(|c| c.ahead.iter().chain(c.behind.iter())))
-            .find(|c| c.sha == sha)
-            .cloned()
     };
-    let commits: Vec<Commit> = shas.iter().filter_map(|s| find(s)).collect();
+    // One pass over the loaded commits, not one per selected SHA: this runs
+    // every frame, and a range selection can hold thousands of commits.
+    let commits: Vec<Commit> = if let [sha] = shas.as_slice() {
+        all().find(|c| &c.sha == sha).cloned().into_iter().collect()
+    } else {
+        let wanted: HashSet<&str> = shas.iter().map(String::as_str).collect();
+        let mut by_sha: HashMap<&str, &Commit> = HashMap::with_capacity(wanted.len());
+        for c in all().filter(|c| wanted.contains(c.sha.as_str())) {
+            by_sha.entry(c.sha.as_str()).or_insert(c);
+        }
+        shas.iter().filter_map(|s| by_sha.get(s.as_str()).map(|c| (*c).clone())).collect()
+    };
     let workdir = st.repo.as_ref().map(|r| r.workdir.clone()).unwrap_or_default();
     let changeset = st.history.changeset.clone();
     let selected_file = st.history.selected_file.clone();
@@ -505,7 +517,7 @@ pub fn content(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, hl: &mut Hi
         return;
     };
     egui::Panel::left(egui::Id::unique(("history_files", id))).resizable(true).default_size(260.0).size_range(160.0..=500.0).show(ui, |ui| {
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(ui, 30.0, cs.files.len(), |ui, range| {
+        crate::widgets::show_rows(ui, egui::ScrollArea::vertical().auto_shrink([false; 2]), 30.0, cs.files.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for f in &cs.files[range] {
                 let is_sel = selected_file.as_deref() == Some(f.path());

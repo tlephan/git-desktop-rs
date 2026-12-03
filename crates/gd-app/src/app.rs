@@ -272,8 +272,16 @@ impl eframe::App for GitDesktopApp {
             }
         }
 
-        // Keep ticking for background fetch and file-watcher refreshes.
-        ctx.request_repaint_after(Duration::from_millis(if self.store.repo_states.values().any(|s| s.is_busy()) { 100 } else { 1000 }));
+        // Wake for the next time-based job (debounced watcher refresh,
+        // background-fetch check, toast expiry); results and watcher events
+        // wake us through the waker. Busy repositories animate progress, and
+        // an idle cap keeps "n minutes ago" labels roughly current.
+        let next = if self.store.repo_states.values().any(|s| s.is_busy()) {
+            Duration::from_millis(100)
+        } else {
+            self.store.next_tick_in().min(Duration::from_secs(15))
+        };
+        ctx.request_repaint_after(next);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

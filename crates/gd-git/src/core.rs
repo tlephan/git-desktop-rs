@@ -78,16 +78,26 @@ impl CancelToken {
 }
 
 /// Credentials supplied by the user for an HTTPS remote (the "generic git
-/// auth" dialog in Desktop). They are handed to git through `GIT_ASKPASS`.
+/// auth" dialog in Desktop). They are handed to git through the `GIT_ASKPASS`
+/// trampoline in [`crate::askpass`].
 ///
-/// `host` is the host they were entered for. The askpass helper only answers
-/// prompts for that host, so a fetch that reaches another server (a second
-/// remote, a submodule URL, a redirect) never receives them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `origin` is the `scheme://host[:port]` they were entered for (see
+/// [`crate::askpass::credential_origin`]). Only prompts for exactly that
+/// origin are answered, so a fetch that reaches another server (a second
+/// remote, a submodule URL, a redirect) or the same host over plain `http://`
+/// never receives them.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
-    pub host: String,
+    pub origin: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    // Never print the password, even in debug logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials").field("username", &self.username).field("password", &"***").field("origin", &self.origin).finish()
+    }
 }
 
 /// Options for a git invocation.
@@ -149,50 +159,6 @@ pub fn git_path() -> &'static Path {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("git"))
     })
-}
-
-/// Environment variable names used by the askpass helper.
-pub const ASKPASS_USERNAME_ENV: &str = "GIT_DESKTOP_ASKPASS_USERNAME";
-pub const ASKPASS_PASSWORD_ENV: &str = "GIT_DESKTOP_ASKPASS_PASSWORD";
-pub const ASKPASS_HOST_ENV: &str = "GIT_DESKTOP_ASKPASS_HOST";
-
-/// The host of the URL in a git credential prompt, e.g.
-/// `Password for 'https://user@example.com:8443': ` → `example.com`.
-fn prompt_host(prompt: &str) -> Option<String> {
-    let start = prompt.find('\'')? + 1;
-    let end = start + prompt[start..].find('\'')?;
-    let url = &prompt[start..end];
-    let rest = &url[url.find("://")? + 3..];
-    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
-    let host_port = &authority[authority.rfind('@').map(|i| i + 1).unwrap_or(0)..];
-    let host = if let Some(v6) = host_port.strip_prefix('[') {
-        &v6[..v6.find(']')?]
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
-/// The answer the askpass helper gives to `prompt`. Only username and
-/// password prompts whose URL names `expected_host` are answered; anything
-/// else (another host, host key confirmations, passphrases) gets an empty
-/// answer, which makes git fail authentication instead of leaking secrets.
-pub fn askpass_answer(prompt: &str, expected_host: Option<&str>, username: Option<String>, password: Option<String>) -> String {
-    let host_ok = match (prompt_host(prompt), expected_host) {
-        (Some(h), Some(e)) => !e.is_empty() && h.eq_ignore_ascii_case(e),
-        _ => false,
-    };
-    if !host_ok {
-        return String::new();
-    }
-    let p = prompt.trim_start().to_ascii_lowercase();
-    if p.starts_with("username") {
-        username.unwrap_or_default()
-    } else if p.starts_with("password") {
-        password.unwrap_or_default()
-    } else {
-        String::new()
-    }
 }
 
 fn base_command(cwd: &Path) -> Command {
@@ -260,14 +226,20 @@ where
     for (k, v) in &opts.env {
         cmd.env(k, v);
     }
-    if let Some(creds) = &opts.credentials {
+    // Held until git exits: dropping it revokes the askpass token.
+    let mut _askpass_session = None;
+    if let Some(creds) = opts.credentials.take() {
         if let Some(Some(askpass)) = ASKPASS_PATH.get() {
-            cmd.env("GIT_ASKPASS", askpass);
-            cmd.env(ASKPASS_USERNAME_ENV, &creds.username);
-            cmd.env(ASKPASS_PASSWORD_ENV, &creds.password);
-            cmd.env(ASKPASS_HOST_ENV, &creds.host);
-            // Make sure git asks our helper rather than a credential manager.
-            cmd.env("GCM_INTERACTIVE", "never");
+            // Only a one-time token reaches git's environment; the helper
+            // trades it for the answer over a loopback socket.
+            if let Some(session) = crate::askpass::register(creds) {
+                cmd.env("GIT_ASKPASS", askpass);
+                cmd.env(crate::askpass::ASKPASS_PORT_ENV, session.port().to_string());
+                cmd.env(crate::askpass::ASKPASS_TOKEN_ENV, session.token());
+                // Make sure git asks our helper rather than a credential manager.
+                cmd.env("GCM_INTERACTIVE", "never");
+                _askpass_session = Some(session);
+            }
         }
     }
     cmd.stdin(if opts.stdin.is_some() {
@@ -480,30 +452,6 @@ pub fn split_nul(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Lossy UTF-8 conversion helper.
 pub fn lossy(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
-}
-
-#[cfg(test)]
-mod askpass_tests {
-    use super::askpass_answer;
-
-    fn ans(prompt: &str, host: &str) -> String {
-        askpass_answer(prompt, Some(host), Some("me".into()), Some("secret".into()))
-    }
-
-    #[test]
-    fn answers_only_the_expected_host() {
-        assert_eq!(ans("Username for 'https://github.com': ", "github.com"), "me");
-        assert_eq!(ans("Password for 'https://me@GitHub.com': ", "github.com"), "secret");
-        assert_eq!(ans("Password for 'https://me@git.corp:8443/x': ", "git.corp"), "secret");
-        // Another host (second remote, submodule, redirect) gets nothing.
-        assert_eq!(ans("Password for 'https://me@evil.example': ", "github.com"), "");
-        assert_eq!(ans("Password for 'https://github.com.evil.example': ", "github.com"), "");
-        assert_eq!(ans("Password for 'https://github.com@evil.example': ", "github.com"), "");
-        // No URL in the prompt, or other prompts.
-        assert_eq!(ans("Password: ", "github.com"), "");
-        assert_eq!(ans("Are you sure you want to continue connecting (yes/no)? ", "github.com"), "");
-        assert_eq!(askpass_answer("Password for 'https://github.com': ", None, None, Some("x".into())), "");
-    }
 }
 
 #[cfg(test)]

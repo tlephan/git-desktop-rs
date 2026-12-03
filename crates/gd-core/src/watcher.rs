@@ -62,4 +62,10 @@ impl RepoWatcher {
     pub fn take_dirty(&self) -> bool {
         self.dirty.swap(false, Ordering::SeqCst)
     }
+
+    /// Whether something changed since the last `take_dirty`, without
+    /// resetting the flag.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::SeqCst)
+    }
 }

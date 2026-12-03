@@ -47,7 +47,8 @@ pub enum Notice {
     LocalChangesOverwritten { repo_id: u64, branch: Branch },
     /// The remote has commits we don't have.
     PushNeedsPull { repo_id: u64 },
-    /// HTTPS authentication failed; ask for username/password.
+    /// HTTPS authentication failed; ask for username/password. `host` is the
+    /// remote's credential origin (`scheme://host[:port]`).
     AuthenticationRequired { repo_id: Option<u64>, host: String, retry: RetryAction },
     /// The folder the user tried to add isn't a git repository.
     NotARepository { path: PathBuf },
@@ -110,7 +111,8 @@ pub struct AppStore {
     pub shells: Vec<FoundShell>,
     pub git_version: Option<String>,
     pub global_identity: gd_git::config::Identity,
-    /// Credentials entered by the user this session, keyed by host.
+    /// Credentials entered by the user this session, keyed by origin
+    /// (`scheme://host[:port]`, see `gd_git::askpass::credential_origin`).
     credentials: HashMap<String, Credentials>,
     persistence: Persistence,
     updates_tx: Sender<Update>,
@@ -312,6 +314,22 @@ impl AppStore {
         any
     }
 
+    /// How long until `tick` or `process_updates` has time-based work to do:
+    /// a debounced watcher refresh, the background-fetch check, or a toast
+    /// expiring. Background results and new watcher events wake the UI
+    /// through the waker, so the UI need not repaint any sooner when idle.
+    pub fn next_tick_in(&self) -> Duration {
+        let mut next = Duration::from_secs(60).saturating_sub(self.last_background_check.elapsed());
+        if self.selected_repository.is_some() && self.watcher.as_ref().is_some_and(|w| w.is_dirty()) {
+            next = next.min(Duration::from_millis(1200).saturating_sub(self.last_watch_refresh.elapsed()));
+        }
+        if let Some(created) = self.toasts.iter().map(|t| t.created).min() {
+            next = next.min(Duration::from_secs(6).saturating_sub(created.elapsed()));
+        }
+        // `tick` compares with `>`: land just past the deadline, not on it.
+        next + Duration::from_millis(10)
+    }
+
     /// Periodic housekeeping: file watcher refreshes and background fetch.
     pub fn tick(&mut self) {
         if let (Some(w), Some(id)) = (&self.watcher, self.selected_repository) {
@@ -425,8 +443,7 @@ impl AppStore {
             .repo_states
             .get(&id)
             .and_then(|s| s.remote.as_ref())
-            .and_then(|r| parse_remote(&r.url))
-            .map(|p| p.hostname);
+            .and_then(|r| gd_git::askpass::credential_origin(&r.url));
         NetworkOptions {
             credentials: host.and_then(|h| self.credentials.get(&h).cloned()),
             cancel: None,
@@ -831,7 +848,7 @@ impl AppStore {
         });
         self.session.last_clone_dir = path.parent().map(|p| p.to_path_buf());
         self.save_session();
-        let host = parse_remote(&url).map(|p| p.hostname);
+        let host = gd_git::askpass::credential_origin(&url);
         let opts = NetworkOptions {
             credentials: host.as_ref().and_then(|h| self.credentials.get(h).cloned()),
             cancel: None,
@@ -875,7 +892,8 @@ impl AppStore {
         });
     }
 
-    /// Store credentials for a host and retry the failed action.
+    /// Store credentials for an origin (`scheme://host[:port]`) and retry the
+    /// failed action.
     pub fn provide_credentials(&mut self, repo_id: Option<u64>, host: String, creds: Credentials, retry: RetryAction) {
         self.credentials.insert(host, creds);
         match (retry, repo_id) {
@@ -2234,7 +2252,7 @@ impl AppStore {
 
     fn handle_network_error(&mut self, id: u64, e: gd_git::Error, retry: RetryAction, background: bool) {
         if matches!(e.kind(), Some(GitError::HTTPSAuthenticationFailed)) && !background {
-            let host = self.repo_states.get(&id).and_then(|s| s.remote.as_ref()).and_then(|r| parse_remote(&r.url)).map(|p| p.hostname).unwrap_or_default();
+            let host = self.repo_states.get(&id).and_then(|s| s.remote.as_ref()).and_then(|r| gd_git::askpass::credential_origin(&r.url)).unwrap_or_default();
             self.notices.push_back(Notice::AuthenticationRequired { repo_id: Some(id), host, retry });
             return;
         }

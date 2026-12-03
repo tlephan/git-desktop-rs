@@ -444,7 +444,7 @@ fn text_diff(
     match opts.mode {
         DiffMode::Unified => {
             let total = diff.line_count();
-            egui::ScrollArea::both().id_salt(scroll_id).auto_shrink([false; 2]).show_rows(ui, g.row_h, total, |ui, range| {
+            crate::widgets::show_rows(ui, egui::ScrollArea::both().id_salt(scroll_id).auto_shrink([false; 2]), g.row_h, total, |ui, range| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 let full_w = ui.available_width();
                 for idx in range {
@@ -548,7 +548,7 @@ fn text_diff(
         }
         DiffMode::SideBySide => {
             let rows = split_rows(vs, key, diff);
-            egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false; 2]).show_rows(ui, g.row_h, rows.len(), |ui, range| {
+            crate::widgets::show_rows(ui, egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false; 2]), g.row_h, rows.len(), |ui, range| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 let full_w = ui.available_width();
                 for r in range {

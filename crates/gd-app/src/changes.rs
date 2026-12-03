@@ -11,6 +11,7 @@ use crate::widgets;
 use egui::{Key, Modifiers, Ui};
 use gd_core::{AppStore, ChangesSelection};
 use gd_models::*;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub fn diff_options(prefs: &Preferences) -> DiffOptions {
@@ -118,6 +119,9 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
     let lower = filter.to_lowercase();
     let visible: Vec<usize> = (0..files.len()).filter(|i| lower.is_empty() || files[*i].path().to_lowercase().contains(&lower)).collect();
     let selected: Vec<String> = st.changes.selected_file_ids.clone();
+    // Rows check membership every frame; a set keeps that O(1) per row even
+    // after "select all" on a huge change list.
+    let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
     let in_stash = st.changes.selection == ChangesSelection::Stash;
     let focused = uis.list_focus == ListFocus::Changes;
 
@@ -137,22 +141,20 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
             uis.defer(move |s, _| s.select_changed_files(id, vec![fid]));
         }
         if ui.input(|i| i.key_pressed(Key::Space)) {
-            for sid in &selected {
-                if let Some(f) = files.iter().find(|f| f.id() == sid) {
-                    let include = include_state(f) != Some(true);
-                    let fid = sid.clone();
-                    uis.defer(move |s, _| s.set_file_included(id, &fid, include));
-                }
+            for f in files.iter().filter(|f| selected_set.contains(f.id())) {
+                let include = include_state(f) != Some(true);
+                let fid = f.id().to_string();
+                uis.defer(move |s, _| s.set_file_included(id, &fid, include));
             }
         }
     }
 
     let row_h = 30.0;
-    egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(ui, row_h, visible.len(), |ui, range| {
+    crate::widgets::show_rows(ui, egui::ScrollArea::vertical().auto_shrink([false; 2]), row_h, visible.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for vi in range {
             let f = &files[visible[vi]];
-            let is_sel = !in_stash && selected.iter().any(|s| s == f.id());
+            let is_sel = !in_stash && selected_set.contains(f.id());
             let mut checkbox_clicked = false;
             let resp = widgets::list_row(ui, row_h, is_sel, focused, |ui, _rect, fg| {
                 let cb = widgets::tri_checkbox(ui, include_state(f), !busy);
@@ -188,7 +190,7 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
                 } else if mods.shift {
                     // Only trust the anchor (an index into the list as it was
                     // shown) if it still points at a selected file.
-                    let anchor = uis.changes_anchor.filter(|&a| visible.get(a).is_some_and(|&fi| selected.iter().any(|s| s == files[fi].id()))).unwrap_or(vi);
+                    let anchor = uis.changes_anchor.filter(|&a| visible.get(a).is_some_and(|&fi| selected_set.contains(files[fi].id()))).unwrap_or(vi);
                     let (a, b) = (anchor.min(vi), anchor.max(vi));
                     (a..=b).map(|i| files[visible[i]].id().to_string()).collect()
                 } else {
@@ -208,8 +210,7 @@ fn file_list(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
             }
             let targets = || -> Vec<WorkingDirectoryFileChange> {
                 if is_sel && selected.len() > 1 {
-                    let set: std::collections::HashSet<&str> = selected.iter().map(String::as_str).collect();
-                    files.iter().filter(|x| set.contains(x.id())).cloned().collect()
+                    files.iter().filter(|x| selected_set.contains(x.id())).cloned().collect()
                 } else {
                     vec![f.clone()]
                 }

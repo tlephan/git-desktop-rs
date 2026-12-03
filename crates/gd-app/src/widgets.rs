@@ -498,3 +498,15 @@ mod tests {
         assert!((bounds.center().y - area.center().y).abs() < 3.0, "not vertically centered: {bounds:?} in {area:?}");
     }
 }
+
+/// `ScrollArea::show_rows`, but with no vertical item spacing. egui works out
+/// which rows are visible from the outer `ui`'s spacing, so a list that turns
+/// the spacing off only inside the closure draws its rows shorter than egui
+/// expects: fewer rows are drawn than fit, leaving an empty band at the bottom.
+pub fn show_rows<R>(ui: &mut Ui, area: egui::ScrollArea, row_h: f32, total: usize, add: impl FnOnce(&mut Ui, std::ops::Range<usize>) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        area.show_rows(ui, row_h, total, add).inner
+    })
+    .inner
+}

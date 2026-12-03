@@ -5,6 +5,7 @@
 //! dugite), so user configuration such as hooks, credential helpers, LFS and
 //! commit signing keeps working.
 
+pub mod askpass;
 pub mod config;
 pub mod core;
 pub mod diff;

@@ -19,19 +19,12 @@ mod widgets;
 use std::path::PathBuf;
 
 /// When git needs credentials it runs `GIT_ASKPASS <prompt>`; we point
-/// `GIT_ASKPASS` at ourselves and answer from the environment the parent
-/// process set (port of `app/src/ask-pass`).
+/// `GIT_ASKPASS` at ourselves, and the helper asks the running app for the
+/// answer over a loopback socket using a one-time token (port of
+/// `app/src/ask-pass` and `lib/trampoline`). The app only answers prompts for
+/// the origin the credentials were entered for.
 fn run_askpass(prompt: &str) -> ! {
-    use gd_git::core::{askpass_answer, ASKPASS_HOST_ENV, ASKPASS_PASSWORD_ENV, ASKPASS_USERNAME_ENV};
-    // Credentials are only given to prompts for the host they were entered
-    // for; other prompts (another host, host keys) are declined.
-    let answer = askpass_answer(
-        prompt,
-        std::env::var(ASKPASS_HOST_ENV).ok().as_deref(),
-        std::env::var(ASKPASS_USERNAME_ENV).ok(),
-        std::env::var(ASKPASS_PASSWORD_ENV).ok(),
-    );
-    println!("{answer}");
+    println!("{}", gd_git::askpass::request_answer(prompt));
     std::process::exit(0)
 }
 
@@ -41,7 +34,7 @@ fn main() -> eframe::Result<()> {
         run_askpass(args.get(2).map(|s| s.as_str()).unwrap_or(""));
     }
     // A bare prompt with no flag also means we're being used as askpass.
-    if args.len() == 2 && std::env::var_os(gd_git::core::ASKPASS_USERNAME_ENV).is_some() && !std::path::Path::new(&args[1]).exists() {
+    if args.len() == 2 && std::env::var_os(gd_git::askpass::ASKPASS_TOKEN_ENV).is_some() && !std::path::Path::new(&args[1]).exists() {
         run_askpass(&args[1]);
     }
 
