@@ -58,7 +58,7 @@ fn main() -> eframe::Result<()> {
     let icon = app::app_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Git Desktop RS")
+            .with_title(app::app_title())
             .with_app_id("git-desktop-rs")
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([760.0, 480.0])

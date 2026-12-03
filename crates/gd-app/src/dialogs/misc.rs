@@ -145,7 +145,8 @@ pub fn preferences(ctx: &egui::Context, store: &mut AppStore, d: &mut Preference
             ui.vertical(|ui| {
                 ui.set_width(130.0);
                 for (t, label) in [(PrefTab::Integrations, "Integrations"), (PrefTab::Git, "Git"), (PrefTab::Appearance, "Appearance"), (PrefTab::Prompts, "Prompts"), (PrefTab::Advanced, "Advanced")] {
-                    if ui.add_sized([120.0, 26.0], egui::Button::selectable(d.tab == t, label)).clicked() {
+                    // The trailing grow atom takes the spare width, so the label sits on the left.
+                    if ui.add(egui::Button::selectable(d.tab == t, (label, egui::Atom::grow())).min_size(egui::vec2(120.0, 26.0))).clicked() {
                         d.tab = t;
                     }
                 }
