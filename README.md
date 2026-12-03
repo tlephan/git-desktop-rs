@@ -12,6 +12,8 @@ credential helpers (Git Credential Manager, `osxkeychain`, `libsecret`, SSH agen
 If HTTPS authentication fails, the app asks for a username and password and keeps them in
 memory only.
 
+![Git Desktop RS Screenshot](git-desktop-rs.png)
+
 ## Features
 
 - Repository list: add, create, clone, remove, alias, group, filter, drag & drop.
