@@ -23,3 +23,6 @@ rfd.workspace = true
 log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
+
+[target."cfg(windows)".build-dependencies]
+embed-resource = "3.0.12"
