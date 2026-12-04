@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git Desktop RS - a fast, native, local git client</title>
+<meta name="description" content="Git Desktop RS is a native Rust rewrite of GitHub Desktop as a local git client. One small binary, no Electron, no telemetry.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230969da' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='4.5' cy='3.5' r='1.75'/%3E%3Ccircle cx='4.5' cy='12.5' r='1.75'/%3E%3Ccircle cx='11.5' cy='4.5' r='1.75'/%3E%3Cpath d='M4.5 5.25v5.5M11.5 6.25v.5a2.5 2.5 0 0 1-2.5 2.5H7a2.5 2.5 0 0 0-2.5 2.5'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #ffffff; --bg-alt: #f6f8fa; --fg: #1f2328; --muted: #59636e;
+    --border: #d1d9e0; --accent: #0969da; --accent-fg: #ffffff; --code-bg: #eff2f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --bg-alt: #151b23; --fg: #f0f6fc; --muted: #9198a1;
+      --border: #3d444d; --accent: #4493f8; --accent-fg: #0d1117; --code-bg: #212830;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre { font-family: "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+  code { background: var(--code-bg); padding: 0.1em 0.4em; border-radius: 4px; }
+  pre { background: var(--code-bg); padding: 16px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
+  pre code { background: none; padding: 0; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  header.nav { border-bottom: 1px solid var(--border); }
+  header.nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--fg); }
+  .brand svg { width: 22px; height: 22px; stroke: var(--accent); }
+  header.nav nav a { color: var(--muted); margin-left: 20px; font-size: 14px; }
+
+  .hero { text-align: center; padding: 72px 0 40px; }
+  .hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.15; margin: 0 0 16px; letter-spacing: -0.02em; }
+  .hero p.lead { font-size: 1.2rem; color: var(--muted); max-width: 680px; margin: 0 auto 32px; }
+  .btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 10px 20px; border-radius: 6px; font-weight: 600; border: 1px solid var(--border); color: var(--fg); background: var(--bg-alt); }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  .btn:hover { text-decoration: none; filter: brightness(1.05); }
+  .badges { margin-top: 20px; color: var(--muted); font-size: 14px; }
+
+  .shot { margin: 24px auto 0; max-width: 1000px; }
+  .shot img { width: 100%; border-radius: 10px; border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0,0,0,0.15); display: block; }
+
+  section { padding: 64px 0; }
+  section.alt { background: var(--bg-alt); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  h2 { font-size: 1.9rem; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 36px; }
+
+  .grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 22px; }
+  section.alt .card { background: var(--bg); }
+  .card h3 { margin: 10px 0 6px; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .icon { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; background: var(--code-bg); }
+  .icon svg { width: 20px; height: 20px; stroke: var(--accent); fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; }
+  .stat { border-left: 3px solid var(--accent); padding: 4px 0 4px 16px; }
+  .stat b { display: block; font-size: 1.1rem; }
+  .stat span { color: var(--muted); font-size: 15px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } header.nav nav a.hide-sm { display: none; } }
+
+  footer { border-top: 1px solid var(--border); padding: 28px 0; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#">
+      <svg viewBox="0 0 16 16" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="4.5" r="1.75"/><path d="M4.5 5.25v5.5"/><path d="M11.5 6.25v.5a2.5 2.5 0 0 1-2.5 2.5H7a2.5 2.5 0 0 0-2.5 2.5"/></svg>
+      Git Desktop RS
+    </a>
+    <nav>
+      <a class="hide-sm" href="#features">Features</a>
+      <a class="hide-sm" href="#why">Why native</a>
+      <a class="hide-sm" href="#install">Install</a>
+      <a href="https://github.com/tlephan/git-desktop-rs">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <h1>The familiar Desktop workflow.<br>Native, fast and local.</h1>
+    <p class="lead">Git Desktop RS is a Rust rewrite of GitHub Desktop as a local git client. It keeps the layout, workflows and keyboard shortcuts you know, and swaps Electron for a single native binary built on egui.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://github.com/tlephan/git-desktop-rs/releases/latest">Download latest release</a>
+      <a class="btn" href="https://github.com/tlephan/git-desktop-rs">View source</a>
+    </div>
+    <div class="badges">MIT licensed &middot; Windows, macOS and Linux &middot; No telemetry</div>
+    <div class="shot"><img src="screenshot.png" alt="Git Desktop RS showing the changes view with a file list and a diff"></div>
+  </div>
+
+  <section id="features" class="alt">
+    <div class="wrap">
+      <h2>Everything you do every day</h2>
+      <p class="sub">The everyday Desktop workflows, plus worktrees and some extra power-user tools.</p>
+      <div class="grid">
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M2 3h12v10H2z"/><path d="M5 7h6M5 10h4"/></svg></div>
+          <h3>Changes and partial commits</h3><p>Unified and split diffs with line and hunk selection. Commit with co-authors, amend, sign off, or undo the last commit.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><path d="M8 1v4.5M8 10.5V15"/></svg></div>
+          <h3>Rich history</h3><p>A paged commit list with multi-select. Revert, reset, cherry-pick, squash, reorder, amend, tag, and compare to any branch.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="4.5" r="1.75"/><path d="M4.5 5.25v5.5"/><path d="M11.5 6.25v.5a2.5 2.5 0 0 1-2.5 2.5H7a2.5 2.5 0 0 0-2.5 2.5"/></svg></div>
+          <h3>Branches and merges</h3><p>Create, rename, switch, merge, squash-merge and rebase. Before a merge, a <code>merge-tree</code> preview shows any conflicts.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M2 4h5l1 1.5h6V13H2z"/></svg></div>
+          <h3>Worktrees</h3><p>A toolbar dropdown lists the main and linked worktrees and switches between them. You can add, rename and prune them too.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13z"/><path d="M8 6.5v3M8 11.5v.01"/></svg></div>
+          <h3>Conflict resolution</h3><p>A dialog counts the conflict markers in each file. Choose ours or theirs, then continue or abort the merge, rebase, cherry-pick or revert.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M3 9.5a5 5 0 0 1 9.5-2M13 6.5a5 5 0 0 1-9.5 2"/><path d="M12.5 3v4.5H8M3.5 13V8.5H8"/></svg></div>
+          <h3>Network operations</h3><p>Fetch, pull, push, publish, force push with lease and push tags, with progress reporting and a periodic background fetch.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M5 4 1.5 8 5 12M11 4l3.5 4-3.5 4"/></svg></div>
+          <h3>Diffs that read well</h3><p>Syntax highlighting. Image diffs as 2-up, swipe or onion skin. Binary and submodule diffs, with a guard for very large diffs.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><path d="M2 3h12v10H2z"/><path d="m4.5 6.5 2 1.5-2 1.5M8 10h3"/></svg></div>
+          <h3>Your tools</h3><p>Detects your external editors and shells and supports custom commands. Reveals files in Explorer, Finder or your file manager.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 2v12" /><path d="M8 2a6 6 0 0 1 0 12" fill="currentColor"/></svg></div>
+          <h3>Themes and accessibility</h3><p>Light, dark and system themes, plus zoom. Custom widgets expose their names to screen readers through AccessKit.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="why">
+    <div class="wrap">
+      <h2>Why native</h2>
+      <p class="sub">One process, no browser engine, and the UI thread never waits on git.</p>
+      <div class="stats">
+        <div class="stat"><b>A few MB, starts in under a second</b><span>One native process instead of Electron's main and renderer processes.</span></div>
+        <div class="stat"><b>The UI never blocks</b><span>Git runs on worker threads for each repository: a read queue for status, diffs and history, and a write queue for commits and network operations.</span></div>
+        <div class="stat"><b>Virtualized lists</b><span>For files, commits and diff lines, only the visible rows are laid out, even in huge repositories.</span></div>
+        <div class="stat"><b>Cached highlighting</b><span>Each diff is syntax-highlighted once when it loads, then reused.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap two">
+      <div>
+        <h2>Local and private</h2>
+        <p>No GitHub.com sign-in, no accounts, and no telemetry. The app never sends usage data anywhere.</p>
+        <p>Remote operations go through the <code>git</code> CLI, so Git Credential Manager, <code>osxkeychain</code>, <code>libsecret</code> and SSH agents keep working. If HTTPS authentication fails, the app asks for a username and password and keeps them in memory only, for that one origin.</p>
+      </div>
+      <div>
+        <h2>Built in four crates</h2>
+        <table>
+          <tr><th>Crate</th><th>Role</th></tr>
+          <tr><td><code>gd-models</code></td><td>Plain data types</td></tr>
+          <tr><td><code>gd-git</code></td><td>Git operations through the <code>git</code> CLI</td></tr>
+          <tr><td><code>gd-core</code></td><td>State, workers, persistence, watcher</td></tr>
+          <tr><td><code>gd-app</code></td><td>egui UI and the binary</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap two">
+      <div>
+        <h2>Get it</h2>
+        <p>Download a prebuilt binary from <a href="https://github.com/tlephan/git-desktop-rs/releases/latest">the latest release</a>, or build it from source.</p>
+        <p><b>You need</b> Git 2.38 or newer on <code>PATH</code>. Set <code>GIT_DESKTOP_GIT</code> to use another git executable. To build from source you also need Rust 1.95 or newer.</p>
+        <p>On Linux, install the X11/Wayland development packages first: <code>libxkbcommon-dev</code>, <code>libwayland-dev</code> and the xcb libraries.</p>
+      </div>
+      <div>
+        <h2>Build from source</h2>
+<pre><code>git clone https://github.com/tlephan/git-desktop-rs
+cd git-desktop-rs
+cargo build -p gd-app --release
+./target/release/git-desktop-rs</code></pre>
+        <p class="sub" style="margin:12px 0 0">On Windows, build from a VS Developer prompt (Build Tools 2022).</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Git Desktop RS &middot; MIT License &middot; Not affiliated with GitHub.</span>
+    <span><a href="https://github.com/tlephan/git-desktop-rs">Source</a> &middot; <a href="https://github.com/tlephan/git-desktop-rs/blob/main/docs/USER_GUIDELINE.md">User guide</a> &middot; <a href="https://github.com/tlephan/git-desktop-rs/blob/main/docs/PARITY.md">Parity map</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
