@@ -124,8 +124,10 @@ rebase, cherry-pick, revert, squash, reorder, undo, stash, worktrees, ignore and
   toolbar (`gd-app/src/tabs.rs`, `AppStore::open_tabs`). Each keeps its state and worker
   queues, so an operation keeps running in a tab that isn't shown, and background fetch runs
   for every loaded tab. Ctrl+Tab / Ctrl+Shift+Tab (or Ctrl+PageDown / PageUp) cycle, Ctrl+W
-  closes, middle-click or the close button closes, and dragging reorders. Open tabs are saved
-  in `repositories.json`.
+  closes, middle-click or the close button closes, and dragging reorders. A tab can be pinned
+  (tab context menu or View > Pin tab, `AppStore::pin_tab`): pinned tabs stay at the left,
+  show a pin in place of the close button (click it to unpin), and are skipped by Ctrl+W,
+  middle-click and "Close other tabs". Open and pinned tabs are saved in `repositories.json`.
 - **Persistence:** repositories, preferences and session state are JSON files in the data
   directory. Nothing is migrated from an existing GitHub Desktop install.
 - **Conflict continuation for merges:** "Continue merge" creates the merge commit with git's

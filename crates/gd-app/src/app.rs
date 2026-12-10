@@ -602,6 +602,7 @@ pub enum MenuAction {
     NextTab,
     PreviousTab,
     CloseTab,
+    TogglePinTab,
     BranchList,
     WorktreeList,
     NewWorktree,
@@ -673,7 +674,9 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
         let tabs = store.open_tabs.len();
         a(item(ui, "Next tab", "Ctrl+Tab", tabs > 1), MenuAction::NextTab);
         a(item(ui, "Previous tab", "Ctrl+Shift+Tab", tabs > 1), MenuAction::PreviousTab);
-        a(item(ui, "Close tab", "Ctrl+W", store.selected_repository.is_some()), MenuAction::CloseTab);
+        let pinned = store.selected_repository.is_some_and(|id| store.is_tab_pinned(id));
+        a(item(ui, "Close tab", "Ctrl+W", store.selected_repository.is_some() && !pinned), MenuAction::CloseTab);
+        a(item(ui, if pinned { "Unpin tab" } else { "Pin tab" }, "", store.selected_repository.is_some()), MenuAction::TogglePinTab);
         a(item(ui, "Branches list", "Ctrl+B", has_repo), MenuAction::BranchList);
         a(item(ui, "Worktrees list", "Ctrl+Alt+W", has_repo), MenuAction::WorktreeList);
         ui.separator();
@@ -756,6 +759,15 @@ pub fn run_menu_action(ctx: &egui::Context, store: &mut AppStore, uis: &mut UiSt
             if let Some(id) = id {
                 uis.foldout = None;
                 store.close_tab(id);
+            }
+        }
+        MenuAction::TogglePinTab => {
+            if let Some(id) = id {
+                if store.is_tab_pinned(id) {
+                    store.unpin_tab(id);
+                } else {
+                    store.pin_tab(id);
+                }
             }
         }
         MenuAction::ZoomIn | MenuAction::ZoomOut | MenuAction::ZoomReset => {

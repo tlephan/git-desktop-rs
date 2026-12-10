@@ -1,4 +1,5 @@
-//! Repository tabs: opening, closing, cycling, reordering and persistence.
+//! Repository tabs: opening, closing, cycling, reordering, pinning and
+//! persistence.
 //! The repositories need not exist on disk; they load as missing.
 
 use gd_core::AppStore;
@@ -72,4 +73,51 @@ fn tabs_open_close_cycle_and_persist() {
     s.close_tab(d);
     assert!(s.open_tabs.is_empty());
     assert_eq!(s.selected_repository, None);
+
+    // Pinning moves a tab to the end of the pinned group at the left.
+    let e = s.add_repository_record(dir.path().join("e"));
+    for id in [a, c, d, e] {
+        s.select_repository(id);
+    }
+    assert_eq!(s.open_tabs, vec![a, c, d, e]);
+    s.pin_tab(d);
+    s.pin_tab(e);
+    assert_eq!(s.open_tabs, vec![d, e, a, c]);
+    assert_eq!(s.pinned_tabs, vec![d, e]);
+
+    // A pinned tab can't be closed, and "close others" keeps it.
+    s.close_tab(d);
+    assert_eq!(s.open_tabs, vec![d, e, a, c]);
+    s.close_other_tabs(c);
+    assert_eq!(s.open_tabs, vec![d, e, c]);
+    assert_eq!(s.selected_repository, Some(c));
+
+    // A new tab never opens among the pinned ones.
+    s.select_repository(d);
+    s.select_repository(a);
+    assert_eq!(s.open_tabs, vec![d, e, a, c]);
+
+    // Dragging keeps each tab in its own group.
+    s.move_tab(3, 0);
+    assert_eq!(s.open_tabs, vec![d, e, c, a]);
+    s.move_tab(0, 3);
+    assert_eq!(s.open_tabs, vec![e, d, c, a]);
+
+    // Pins survive a restart.
+    drop(s);
+    let mut s = store();
+    assert_eq!(s.open_tabs, vec![e, d, c, a]);
+    assert_eq!(s.pinned_tabs, vec![e, d]);
+
+    // Unpinning puts the tab first after the pinned group, and then it closes.
+    s.unpin_tab(e);
+    assert_eq!(s.open_tabs, vec![d, e, c, a]);
+    assert_eq!(s.pinned_tabs, vec![d]);
+    s.close_tab(e);
+    assert_eq!(s.open_tabs, vec![d, c, a]);
+
+    // Removing a pinned repository unpins it.
+    s.remove_repository(d, false);
+    assert_eq!(s.open_tabs, vec![c, a]);
+    assert!(s.pinned_tabs.is_empty());
 }

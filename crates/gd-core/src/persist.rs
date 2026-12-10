@@ -68,6 +68,8 @@ pub struct RepositoriesFile {
     pub selected: Option<u64>,
     /// Repositories open as tabs, in tab order.
     pub tabs: Vec<u64>,
+    /// Pinned tabs, a subset of `tabs`. They come first in the strip.
+    pub pinned: Vec<u64>,
 }
 
 /// Session state that is persisted between launches.

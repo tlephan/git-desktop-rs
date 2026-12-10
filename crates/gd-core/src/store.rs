@@ -105,6 +105,9 @@ pub struct AppStore {
     /// always one of them; the others keep their state and worker queues, so
     /// operations started there carry on while another tab is shown.
     pub open_tabs: Vec<u64>,
+    /// Pinned tabs, a subset of `open_tabs`. They always come first in
+    /// `open_tabs` and can't be closed until they are unpinned.
+    pub pinned_tabs: Vec<u64>,
     pub repo_states: HashMap<u64, RepositoryState>,
     pub preferences: Preferences,
     pub session: SessionFile,
@@ -163,6 +166,7 @@ impl AppStore {
             next_repo_id,
             selected_repository: None,
             open_tabs: Vec::new(),
+            pinned_tabs: Vec::new(),
             repo_states: HashMap::new(),
             preferences,
             session,
@@ -191,7 +195,16 @@ impl AppStore {
                 tabs.push(id);
             }
         }
+        // Pinned tabs first, keeping the saved order within each group.
+        let pinned: Vec<u64> = repos.pinned.into_iter().filter(|id| tabs.contains(id)).fold(Vec::new(), |mut v, id| {
+            if !v.contains(&id) {
+                v.push(id);
+            }
+            v
+        });
+        tabs.sort_by_key(|id| !pinned.contains(id));
         store.open_tabs = tabs;
+        store.pinned_tabs = pinned;
         let selected = repos.selected.filter(|id| store.repositories.iter().any(|r| r.id == *id)).or_else(|| store.repositories.first().map(|r| r.id));
         if let Some(id) = selected {
             store.select_repository(id);
@@ -396,6 +409,7 @@ impl AppStore {
             repositories: self.repositories.clone(),
             selected: self.selected_repository,
             tabs: self.open_tabs.clone(),
+            pinned: self.pinned_tabs.clone(),
         });
     }
 
@@ -524,6 +538,7 @@ impl AppStore {
         self.workers.remove(&(id, Queue::Write));
         let tab = self.open_tabs.iter().position(|t| *t == id);
         self.open_tabs.retain(|t| *t != id);
+        self.pinned_tabs.retain(|t| *t != id);
         if self.selected_repository == Some(id) {
             self.selected_repository = None;
             self.watcher = None;
@@ -567,8 +582,9 @@ impl AppStore {
             return;
         }
         if !self.open_tabs.contains(&id) {
-            // A new tab opens next to the current one, as in a browser.
-            let at = self.selected_repository.and_then(|cur| self.open_tabs.iter().position(|t| *t == cur)).map(|i| i + 1).unwrap_or(self.open_tabs.len());
+            // A new tab opens next to the current one, as in a browser, but
+            // never among the pinned tabs.
+            let at = self.selected_repository.and_then(|cur| self.open_tabs.iter().position(|t| *t == cur)).map(|i| i + 1).unwrap_or(self.open_tabs.len()).max(self.pinned_tabs.len());
             self.open_tabs.insert(at, id);
         }
         self.selected_repository = Some(id);
@@ -591,7 +607,11 @@ impl AppStore {
     /// selected tab selects its right neighbour (or the left one at the end).
     /// An idle repository's loaded state is dropped to free memory; a busy
     /// one keeps it so the running operation can still report its result.
+    /// A pinned tab is not closed; unpin it first.
     pub fn close_tab(&mut self, id: u64) {
+        if self.is_tab_pinned(id) {
+            return;
+        }
         let Some(i) = self.open_tabs.iter().position(|t| *t == id) else { return };
         self.open_tabs.remove(i);
         if !self.repo_states.get(&id).is_some_and(|s| s.is_busy()) {
@@ -610,7 +630,7 @@ impl AppStore {
         self.save_repositories();
     }
 
-    /// Close every tab except `id`'s.
+    /// Close every tab except `id`'s and the pinned ones.
     pub fn close_other_tabs(&mut self, id: u64) {
         let others: Vec<u64> = self.open_tabs.iter().copied().filter(|t| *t != id).collect();
         for t in others {
@@ -632,13 +652,57 @@ impl AppStore {
         self.select_repository(self.open_tabs[next]);
     }
 
-    /// Move the tab at `from` to position `to` (drag to reorder).
+    pub fn is_tab_pinned(&self, id: u64) -> bool {
+        self.pinned_tabs.contains(&id)
+    }
+
+    /// Pin an open tab: it moves to the end of the pinned tabs at the left
+    /// of the strip and loses its close button.
+    pub fn pin_tab(&mut self, id: u64) {
+        if self.is_tab_pinned(id) || !self.open_tabs.contains(&id) {
+            return;
+        }
+        self.open_tabs.retain(|t| *t != id);
+        self.open_tabs.insert(self.pinned_tabs.len(), id);
+        self.pinned_tabs.push(id);
+        self.save_repositories();
+    }
+
+    /// Unpin a tab: it moves to the first place after the pinned tabs.
+    pub fn unpin_tab(&mut self, id: u64) {
+        if !self.is_tab_pinned(id) {
+            return;
+        }
+        self.pinned_tabs.retain(|t| *t != id);
+        self.open_tabs.retain(|t| *t != id);
+        self.open_tabs.insert(self.pinned_tabs.len(), id);
+        self.save_repositories();
+    }
+
+    /// The place `move_tab(from, to)` would put the tab: a pinned tab stays
+    /// among the pinned ones, an unpinned tab stays after them.
+    pub fn tab_move_target(&self, from: usize, to: usize) -> usize {
+        let pinned = self.pinned_tabs.len();
+        if from < pinned {
+            to.min(pinned - 1)
+        } else {
+            to.max(pinned).min(self.open_tabs.len().saturating_sub(1))
+        }
+    }
+
+    /// Move the tab at `from` to position `to` (drag to reorder). Pinned and
+    /// unpinned tabs stay in their own groups.
     pub fn move_tab(&mut self, from: usize, to: usize) {
-        if from >= self.open_tabs.len() || from == to {
+        if from >= self.open_tabs.len() {
+            return;
+        }
+        let to = self.tab_move_target(from, to);
+        if from == to {
             return;
         }
         let id = self.open_tabs.remove(from);
         self.open_tabs.insert(to.min(self.open_tabs.len()), id);
+        self.pinned_tabs = self.open_tabs[..self.pinned_tabs.len()].to_vec();
         self.save_repositories();
     }
 
