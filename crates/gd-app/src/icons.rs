@@ -108,6 +108,11 @@ pub fn paint_centered(ui: &Ui, icon: Icon, center: egui::Pos2, size: f32, color:
     paint(ui, icon, Rect::from_center_size(center, Vec2::splat(size)), color);
 }
 
+/// Paint an icon of `size` centered at `center`, rotated clockwise by `angle` radians.
+pub fn paint_rotated(ui: &Ui, icon: Icon, center: egui::Pos2, size: f32, color: Color32, angle: f32) {
+    icon.image(size, color).rotate(angle, Vec2::splat(0.5)).paint_at(ui, Rect::from_center_size(center, Vec2::splat(size)));
+}
+
 /// Lay out an icon inline.
 pub fn show(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());

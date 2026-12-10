@@ -97,6 +97,14 @@ preview/insiders install without the desktop C++ workload, point the environment
 VS / Build Tools install, otherwise linking fails with `LNK1104: cannot open file 'libcmt.lib'`
 (or `msvcrt.lib`).
 
+**Windows installer:** releases ship `git-desktop-rs-<version>-setup.exe`, built by the
+`Build` workflow with [Inno Setup 6](https://jrsoftware.org/isinfo.php) from
+`packaging/windows/git-desktop-rs.iss`. By default it installs for the current user into
+`%LOCALAPPDATA%\Programs\Git Desktop RS` with no admin rights; it can also install for all
+users. It adds a Start Menu entry, an optional desktop shortcut and an uninstaller.
+To build the installer locally, run `iscc` after a release build (the script's header
+lists the arguments).
+
 **Linux:** eframe needs the usual X11/Wayland development packages (for example
 `libxkbcommon-dev`). File dialogs go through the XDG desktop portal, so a portal
 implementation (`xdg-desktop-portal-gtk`, `-kde` or `-gnome`) must be running.

@@ -1,8 +1,9 @@
 name: Build
 
-# Linux release binary. Run it by hand from the Actions tab, or push a `v*`
-# tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to also publish a
-# GitHub Release with the archive attached.
+# Release builds: a Windows installer (Inno Setup, packaging/windows) and a
+# Linux archive. Run it by hand from the Actions tab, or push a `v*` tag
+# (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to also publish a GitHub
+# Release with both attached.
 
 on:
   push:
@@ -16,6 +17,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: Build (${{ matrix.target }})
@@ -27,6 +32,9 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: git-desktop-rs
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: git-desktop-rs.exe
     steps:
       # The repository uses SHA-256 object ids. actions/checkout always creates
       # a SHA-1 repository and can't fetch it, so check out by hand.
@@ -41,6 +49,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
 
       - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
@@ -56,8 +65,8 @@ jobs:
       - name: Build release binary
         run: cargo build -p gd-app --release --locked --target ${{ matrix.target }}
 
-      - name: Package
-        shell: bash
+      - name: Package (Linux archive)
+        if: runner.os == 'Linux'
         run: |
           name="git-desktop-rs-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
           mkdir -p "dist/$name"
@@ -65,6 +74,21 @@ jobs:
           cd dist
           tar -czf "$name.tar.gz" "$name"
           rm -rf "$name"
+
+      - name: Package (Windows installer)
+        if: runner.os == 'Windows'
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -x "$iscc" ] || choco install innosetup -y --no-progress
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "${GITHUB_REF_TYPE}" = tag ] && version="${GITHUB_REF_NAME#v}"
+          # The .ico build.rs generated for the exe; newest wins if the cache kept old ones.
+          icon=$(ls -t target/${{ matrix.target }}/release/build/gd-app-*/out/app.ico | head -1)
+          "$iscc" -Qp "-DAppVersion=$version" \
+            "-DExePath=$(cygpath -aw "target/${{ matrix.target }}/release/${{ matrix.bin }}")" \
+            "-DIconPath=$(cygpath -aw "$icon")" \
+            "-DOutDir=$(cygpath -aw dist)" \
+            packaging/windows/git-desktop-rs.iss
 
       - uses: actions/upload-artifact@v4
         with:
