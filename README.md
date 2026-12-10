@@ -16,42 +16,19 @@ memory only.
 
 ## Features
 
-- Repository list: add, create, clone, remove, alias, group, filter, drag & drop.
-- Changes: file list with partial inclusion; unified and split diffs with line and hunk
-  selection for partial commits; discard files, lines or hunks to the Recycle Bin; ignore by
-  path or extension; commit with co-authors, amend, sign-off; undo the last commit.
-- Stash: stash on branch switch, view, restore or discard.
-- History: paged commit list, multi-select, changed files and diffs.
-  - Context menu: revert, reset, check out, cherry-pick, squash, reorder, amend, create a
-    branch or tag from a commit, delete a tag, copy SHA.
-  - Search and compare to branch (ahead/behind, merge preview).
-- Branches: create, rename, delete (optionally on the remote), switch with an
-  uncommitted-changes strategy, merge and squash-merge (conflict preview via `merge-tree`),
-  rebase.
-- Worktrees: a "Current worktree" toolbar dropdown lists the main and linked worktrees
-  (branch, path, missing or locked state) and switches between them; add, rename and delete
-  worktrees, and remove ones whose folder is gone. Checking out a branch that another
-  worktree holds switches to that worktree.
-- Conflicts: resolution dialog with marker counts; use ours or theirs; continue or abort for
-  merge, rebase, cherry-pick and revert.
-- Network: fetch, pull, push, publish branch, force push (with lease), push tags,
-  periodic background fetch, progress reporting.
-- Syntax highlighting (syntect); image diffs (2-up, swipe, onion skin); binary and submodule
-  diffs; large-diff guard.
-- Integrations: detects external editors and shells, supports custom commands, and can reveal
-  files in Explorer, Finder or the file manager.
-- Light, dark and system themes with a light blue-tinted toolbar in the light theme; zoom; options
-  dialog; repository settings (remote, `.gitignore`, local identity).
-- Interface: GitHub Primer colors and system UI fonts (Segoe UI and Cascadia Mono on
-  Windows, with fallbacks). Icons are a bundled set of 16x16 SVG line icons
-  (`crates/gd-app/assets/icons`) tinted to the theme. The UI uses no emoji or symbol
-  characters as icons, and `tests/glyphs.rs` enforces this.
-- Accessibility: custom widgets (toolbar buttons, tabs, list rows, icon buttons,
-  checkboxes) expose names to screen readers through AccessKit.
-- A file watcher refreshes status as files change on disk.
-
-See [docs/PARITY.md](docs/PARITY.md) for a module-by-module map from GitHub Desktop to this
-codebase.
+- **Repositories:** add, create, clone, alias, group and filter; drag and drop to add.
+- **Changes:** partial commits by file, hunk or line; unified and split diffs; discard to the
+  Recycle Bin; co-authors, amend, sign-off, undo last commit; stash.
+- **History:** commit list with search, compare to branch, and revert, reset, cherry-pick,
+  squash, reorder and tag from the context menu.
+- **Branches and worktrees:** create, rename, delete, switch, merge, squash-merge, rebase;
+  add and switch worktrees from the toolbar.
+- **Conflicts:** resolve with ours or theirs; continue or abort merge, rebase, cherry-pick and revert.
+- **Network:** fetch, pull, push, publish, force push with lease, push tags, background fetch.
+- **Diffs:** syntax highlighting, image diffs (2-up, swipe, onion skin), binary and submodule diffs.
+- **Integrations:** external editors, shells and custom commands; reveal in file manager.
+- **Interface:** light, dark and system themes, zoom, SVG icons, AccessKit screen reader
+  support, and a file watcher that keeps status current.
 
 ## Workspace layout
 
@@ -97,6 +74,14 @@ preview/insiders install without the desktop C++ workload, point the environment
 VS / Build Tools install, otherwise linking fails with `LNK1104: cannot open file 'libcmt.lib'`
 (or `msvcrt.lib`).
 
+**Windows installer:** releases ship `git-desktop-rs-<version>-setup.exe`, built by the
+`Build` workflow with [Inno Setup 6](https://jrsoftware.org/isinfo.php) from
+`packaging/windows/git-desktop-rs.iss`. By default it installs for the current user into
+`%LOCALAPPDATA%\Programs\Git Desktop RS` with no admin rights; it can also install for all
+users. It adds a Start Menu entry, an optional desktop shortcut and an uninstaller.
+To build the installer locally, run `iscc` after a release build (the script's header
+lists the arguments).
+
 **Linux:** eframe needs the usual X11/Wayland development packages (for example
 `libxkbcommon-dev`). File dialogs go through the XDG desktop portal, so a portal
 implementation (`xdg-desktop-portal-gtk`, `-kde` or `-gnome`) must be running.
@@ -128,4 +113,4 @@ directory (`%APPDATA%\git-desktop-rs`, `~/.config/git-desktop-rs`,
 
 ## License
 
-MIT, like GitHub Desktop, on which this is based.
+MIT

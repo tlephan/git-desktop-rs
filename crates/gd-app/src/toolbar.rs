@@ -35,6 +35,8 @@ struct ToolbarButton<'a> {
     dropdown: bool,
     progress: Option<f32>,
     tooltip: Option<String>,
+    /// Rotate the icon continuously (network operation in flight).
+    spin: bool,
 }
 
 fn toolbar_button(ui: &mut Ui, b: ToolbarButton<'_>) -> egui::Response {
@@ -58,7 +60,15 @@ fn toolbar_button(ui: &mut Ui, b: ToolbarButton<'_>) -> egui::Response {
     }
     let (fg, fg2) = if b.open { (p.text, p.text_secondary) } else { (p.toolbar_text, p.toolbar_text_secondary) };
     let fg = if b.enabled { fg } else { fg2 };
-    icons::paint_centered(ui, b.icon, egui::pos2(rect.left() + 22.0, rect.center().y), 16.0, fg);
+    let icon_center = egui::pos2(rect.left() + 22.0, rect.center().y);
+    if b.spin {
+        // One turn per second; keep repainting while the operation runs.
+        let t = ui.input(|i| i.time);
+        icons::paint_rotated(ui, b.icon, icon_center, 16.0, fg, (t.fract() * std::f64::consts::TAU) as f32);
+        ui.ctx().request_repaint();
+    } else {
+        icons::paint_centered(ui, b.icon, icon_center, 16.0, fg);
+    }
     let text_x = rect.left() + 42.0;
     let max_w = b.width - 42.0 - if b.dropdown { 34.0 } else { 12.0 };
     let title = ui.fonts_mut(|f| {
@@ -111,6 +121,7 @@ pub fn show(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                         dropdown: true,
                         progress: None,
                         tooltip: repo_tip,
+                        spin: false,
                     },
                 );
                 if resp.clicked() {
@@ -148,6 +159,7 @@ pub fn show(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                             dropdown: true,
                             progress: None,
                             tooltip: wt_tip,
+                            spin: false,
                         },
                     );
                     if resp.clicked() {
@@ -185,6 +197,7 @@ pub fn show(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
                         dropdown: true,
                         progress: checkout_progress,
                         tooltip: Some(value.clone()),
+                        spin: false,
                     },
                 );
                 if resp.clicked() {
@@ -279,6 +292,7 @@ fn push_pull_button(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u6
             dropdown: false,
             progress,
             tooltip: None,
+            spin: network_op.is_some(),
         },
     );
     // Ahead/behind counters (right-aligned inside the button).
