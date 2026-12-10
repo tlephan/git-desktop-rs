@@ -113,7 +113,7 @@ Most actions follow the same path. Committing is an example:
 
 ## Repositories and the file watcher
 
-Selecting a repository opens it on the Read queue. Its load state becomes `Ready`, `Missing`, `Unsafe` (owned by another user) or `Error`. Only the selected repository has a file watcher. The watcher ignores most of `.git` except `HEAD`, `index`, refs and the files that mark a merge, rebase, cherry-pick or revert in progress. A change sets a dirty flag, and `tick` refreshes status at most once every 1.2 seconds.
+Selecting a repository opens it on the Read queue and opens a tab for it (`AppStore::open_tabs`). Other tabs keep their `RepositoryState` and worker queues, so their operations carry on while hidden; switching back reopens the repository, which refreshes it. Closing an idle tab drops its loaded state. Its load state becomes `Ready`, `Missing`, `Unsafe` (owned by another user) or `Error`. Only the selected repository has a file watcher. The watcher ignores most of `.git` except `HEAD`, `index`, refs and the files that mark a merge, rebase, cherry-pick or revert in progress. A change sets a dirty flag, and `tick` refreshes status at most once every 1.2 seconds.
 
 ## Credentials
 

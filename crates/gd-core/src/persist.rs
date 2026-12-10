@@ -66,6 +66,8 @@ pub struct RepositoriesFile {
     pub next_id: u64,
     pub repositories: Vec<Repository>,
     pub selected: Option<u64>,
+    /// Repositories open as tabs, in tab order.
+    pub tabs: Vec<u64>,
 }
 
 /// Session state that is persisted between launches.
