@@ -17,6 +17,8 @@ memory only.
 ## Features
 
 - **Repositories:** add, create, clone, alias, group and filter; drag and drop to add.
+- **Tabs:** keep several repositories open and switch between them while fetches, pushes and
+  other operations keep running in the background.
 - **Changes:** partial commits by file, hunk or line; unified and split diffs; discard to the
   Recycle Bin; co-authors, amend, sign-off, undo last commit; stash.
 - **History:** commit list with search, compare to branch, and revert, reset, cherry-pick,

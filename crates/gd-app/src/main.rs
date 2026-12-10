@@ -13,6 +13,7 @@ mod dialogs;
 mod highlight;
 mod history;
 mod icons;
+mod tabs;
 mod theme;
 mod toolbar;
 mod widgets;

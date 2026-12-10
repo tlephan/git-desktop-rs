@@ -120,6 +120,12 @@ rebase, cherry-pick, revert, squash, reorder, undo, stash, worktrees, ignore and
 - **Credentials:** the system credential helper is used first. If HTTPS authentication still
   fails, credentials typed into the auth dialog are passed to git through `GIT_ASKPASS` and are
   never written to disk.
+- **Repository tabs (addition):** several repositories can be open at once as tabs under the
+  toolbar (`gd-app/src/tabs.rs`, `AppStore::open_tabs`). Each keeps its state and worker
+  queues, so an operation keeps running in a tab that isn't shown, and background fetch runs
+  for every loaded tab. Ctrl+Tab / Ctrl+Shift+Tab (or Ctrl+PageDown / PageUp) cycle, Ctrl+W
+  closes, middle-click or the close button closes, and dragging reorders. Open tabs are saved
+  in `repositories.json`.
 - **Persistence:** repositories, preferences and session state are JSON files in the data
   directory. Nothing is migrated from an existing GitHub Desktop install.
 - **Conflict continuation for merges:** "Continue merge" creates the merge commit with git's

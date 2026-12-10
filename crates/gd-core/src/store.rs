@@ -101,6 +101,10 @@ pub struct AppStore {
     pub repositories: Vec<Repository>,
     next_repo_id: u64,
     pub selected_repository: Option<u64>,
+    /// Repositories open as tabs, in tab order. The selected repository is
+    /// always one of them; the others keep their state and worker queues, so
+    /// operations started there carry on while another tab is shown.
+    pub open_tabs: Vec<u64>,
     pub repo_states: HashMap<u64, RepositoryState>,
     pub preferences: Preferences,
     pub session: SessionFile,
@@ -158,6 +162,7 @@ impl AppStore {
             repositories: repos.repositories,
             next_repo_id,
             selected_repository: None,
+            open_tabs: Vec::new(),
             repo_states: HashMap::new(),
             preferences,
             session,
@@ -180,6 +185,13 @@ impl AppStore {
             generations: HashMap::new(),
         };
         store.detect_environment();
+        let mut tabs: Vec<u64> = Vec::new();
+        for id in repos.tabs {
+            if store.repositories.iter().any(|r| r.id == id) && !tabs.contains(&id) {
+                tabs.push(id);
+            }
+        }
+        store.open_tabs = tabs;
         let selected = repos.selected.filter(|id| store.repositories.iter().any(|r| r.id == *id)).or_else(|| store.repositories.first().map(|r| r.id));
         if let Some(id) = selected {
             store.select_repository(id);
@@ -341,12 +353,15 @@ impl AppStore {
         if self.last_background_check.elapsed() > Duration::from_secs(60) {
             self.last_background_check = Instant::now();
             let interval = self.preferences.background_fetch_interval_minutes;
-            if let (Some(id), true) = (self.selected_repository, interval > 0) {
+            // Every open tab is kept up to date, not only the one shown.
+            let tabs = if interval > 0 { self.open_tabs.clone() } else { Vec::new() };
+            for id in tabs {
                 let due = self
                     .repo_states
                     .get(&id)
                     .map(|s| {
-                        !s.is_busy()
+                        s.repo.is_some()
+                            && !s.is_busy()
                             && !s.remotes.is_empty()
                             && s.last_fetched
                                 .map(|t| t.elapsed().map(|e| e > Duration::from_secs(interval * 60)).unwrap_or(true))
@@ -380,6 +395,7 @@ impl AppStore {
             next_id: self.next_repo_id,
             repositories: self.repositories.clone(),
             selected: self.selected_repository,
+            tabs: self.open_tabs.clone(),
         });
     }
 
@@ -506,11 +522,14 @@ impl AppStore {
         self.repo_states.remove(&id);
         self.workers.remove(&(id, Queue::Read));
         self.workers.remove(&(id, Queue::Write));
+        let tab = self.open_tabs.iter().position(|t| *t == id);
+        self.open_tabs.retain(|t| *t != id);
         if self.selected_repository == Some(id) {
             self.selected_repository = None;
             self.watcher = None;
-            if let Some(first) = self.repositories.first().map(|r| r.id) {
-                self.select_repository(first);
+            let next = tab.and_then(|i| self.open_tabs.get(i.min(self.open_tabs.len().saturating_sub(1))).copied()).or_else(|| self.repositories.first().map(|r| r.id));
+            if let Some(next) = next {
+                self.select_repository(next);
             }
         }
         self.save_repositories();
@@ -547,6 +566,11 @@ impl AppStore {
         if self.repository(id).is_none() {
             return;
         }
+        if !self.open_tabs.contains(&id) {
+            // A new tab opens next to the current one, as in a browser.
+            let at = self.selected_repository.and_then(|cur| self.open_tabs.iter().position(|t| *t == cur)).map(|i| i + 1).unwrap_or(self.open_tabs.len());
+            self.open_tabs.insert(at, id);
+        }
         self.selected_repository = Some(id);
         if let Some(r) = self.repositories.iter_mut().find(|r| r.id == id) {
             r.last_opened = Some(chrono::Utc::now().timestamp_millis());
@@ -561,6 +585,61 @@ impl AppStore {
         }
         self.watcher = None;
         self.open_repository(id);
+    }
+
+    /// Close a repository's tab. The repository stays in the list. Closing the
+    /// selected tab selects its right neighbour (or the left one at the end).
+    /// An idle repository's loaded state is dropped to free memory; a busy
+    /// one keeps it so the running operation can still report its result.
+    pub fn close_tab(&mut self, id: u64) {
+        let Some(i) = self.open_tabs.iter().position(|t| *t == id) else { return };
+        self.open_tabs.remove(i);
+        if !self.repo_states.get(&id).is_some_and(|s| s.is_busy()) {
+            self.repo_states.remove(&id);
+            self.workers.remove(&(id, Queue::Read));
+            self.workers.remove(&(id, Queue::Write));
+        }
+        if self.selected_repository == Some(id) {
+            self.selected_repository = None;
+            self.watcher = None;
+            if let Some(next) = self.open_tabs.get(i.min(self.open_tabs.len().saturating_sub(1))).copied() {
+                self.select_repository(next);
+                return;
+            }
+        }
+        self.save_repositories();
+    }
+
+    /// Close every tab except `id`'s.
+    pub fn close_other_tabs(&mut self, id: u64) {
+        let others: Vec<u64> = self.open_tabs.iter().copied().filter(|t| *t != id).collect();
+        for t in others {
+            self.close_tab(t);
+        }
+        if self.selected_repository != Some(id) {
+            self.select_repository(id);
+        }
+    }
+
+    /// Select the next (`forward`) or previous tab, wrapping around.
+    pub fn cycle_tab(&mut self, forward: bool) {
+        let n = self.open_tabs.len();
+        if n < 2 {
+            return;
+        }
+        let cur = self.selected_repository.and_then(|c| self.open_tabs.iter().position(|t| *t == c)).unwrap_or(0);
+        let next = if forward { (cur + 1) % n } else { (cur + n - 1) % n };
+        self.select_repository(self.open_tabs[next]);
+    }
+
+    /// Move the tab at `from` to position `to` (drag to reorder).
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.open_tabs.len() || from == to {
+            return;
+        }
+        let id = self.open_tabs.remove(from);
+        self.open_tabs.insert(to.min(self.open_tabs.len()), id);
+        self.save_repositories();
     }
 
     /// Resolve the repository on disk and do a full refresh.

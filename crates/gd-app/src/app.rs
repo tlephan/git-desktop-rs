@@ -8,6 +8,7 @@ use crate::highlight::Highlighter;
 use crate::history;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
+use crate::tabs;
 use crate::toolbar;
 use crate::widgets::empty_header;
 use egui::{Key, KeyboardShortcut, Modifiers};
@@ -170,6 +171,7 @@ impl eframe::App for GitDesktopApp {
                 egui::MenuBar::new().ui(ui, |ui| menu_bar(ui, &mut self.store, &mut self.ui));
             });
         toolbar::show(ui, &mut self.store, &mut self.ui);
+        tabs::show(ui, &mut self.store, &mut self.ui);
         self.main_content(ui, &p);
         toolbar::show_foldouts(ctx, &mut self.store, &mut self.ui);
         dialogs::show(ctx, &mut self.store, &mut self.ui, &mut self.hl);
@@ -313,6 +315,13 @@ impl GitDesktopApp {
         if pressed(ca, Key::W) {
             actions.push(MenuAction::WorktreeList);
         }
+        // Tabs, browser style. Shift first, as above.
+        if pressed(cs, Key::Tab) || pressed(c, Key::PageUp) {
+            actions.push(MenuAction::PreviousTab);
+        }
+        if pressed(c, Key::Tab) || pressed(c, Key::PageDown) {
+            actions.push(MenuAction::NextTab);
+        }
         // consume_shortcut ignores an extra Alt, and AltGr arrives as Ctrl+Alt
         // on Windows: without this, typing a Polish n-acute (AltGr+N) in the
         // commit message would open "New repository".
@@ -329,6 +338,7 @@ impl GitDesktopApp {
             (Key::Num1, MenuAction::ShowChanges),
             (Key::Num2, MenuAction::ShowHistory),
             (Key::T, MenuAction::RepositoryList),
+            (Key::W, MenuAction::CloseTab),
             (Key::B, MenuAction::BranchList),
             (Key::P, MenuAction::Push),
             (Key::Backtick, MenuAction::OpenInShell),
@@ -589,6 +599,9 @@ pub enum MenuAction {
     ShowChanges,
     ShowHistory,
     RepositoryList,
+    NextTab,
+    PreviousTab,
+    CloseTab,
     BranchList,
     WorktreeList,
     NewWorktree,
@@ -657,6 +670,10 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
         a(item(ui, "Changes", "Ctrl+1", has_repo), MenuAction::ShowChanges);
         a(item(ui, "History", "Ctrl+2", has_repo), MenuAction::ShowHistory);
         a(item(ui, "Repository list", "Ctrl+T", true), MenuAction::RepositoryList);
+        let tabs = store.open_tabs.len();
+        a(item(ui, "Next tab", "Ctrl+Tab", tabs > 1), MenuAction::NextTab);
+        a(item(ui, "Previous tab", "Ctrl+Shift+Tab", tabs > 1), MenuAction::PreviousTab);
+        a(item(ui, "Close tab", "Ctrl+W", store.selected_repository.is_some()), MenuAction::CloseTab);
         a(item(ui, "Branches list", "Ctrl+B", has_repo), MenuAction::BranchList);
         a(item(ui, "Worktrees list", "Ctrl+Alt+W", has_repo), MenuAction::WorktreeList);
         ui.separator();
@@ -731,6 +748,16 @@ pub fn run_menu_action(ctx: &egui::Context, store: &mut AppStore, uis: &mut UiSt
             store.open_folder(dir);
         }
         MenuAction::RepositoryList => uis.toggle_foldout(Foldout::Repositories),
+        MenuAction::NextTab | MenuAction::PreviousTab => {
+            uis.foldout = None;
+            store.cycle_tab(action == MenuAction::NextTab);
+        }
+        MenuAction::CloseTab => {
+            if let Some(id) = id {
+                uis.foldout = None;
+                store.close_tab(id);
+            }
+        }
         MenuAction::ZoomIn | MenuAction::ZoomOut | MenuAction::ZoomReset => {
             const STEPS: [f32; 11] = [0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
             let cur = store.preferences.zoom_factor;
