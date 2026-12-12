@@ -31,7 +31,7 @@ pub fn about(ctx: &egui::Context, store: &mut AppStore) -> bool {
     let p = Palette::current(ctx);
     let open = window(ctx, "About Git Desktop RS", 420.0, |ui| {
         ui.vertical_centered(|ui| {
-            ui.heading("Git Desktop RS");
+            about_title(ui);
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(6.0);
             ui.label(egui::RichText::new("A native Rust rewrite of GitHub Desktop: a local git client without account integration or telemetry.").color(p.text_secondary));
@@ -51,6 +51,35 @@ pub fn about(ctx: &egui::Context, store: &mut AppStore) -> bool {
         });
     });
     keep && open
+}
+
+/// The app logo followed by the app name, centred as one row. The logo uses
+/// the same style as the window icon: dark in the dark theme, rust orange
+/// otherwise. Its texture is drawn once per style and kept in egui's memory.
+fn about_title(ui: &mut Ui) {
+    const LOGO: f32 = 40.0;
+    const GAP: f32 = 10.0;
+    let style = if ui.ctx().theme() == egui::Theme::Dark { crate::app_icon::Style::Dark } else { crate::app_icon::Style::Rust };
+    let id = egui::Id::unique(("about-logo", style == crate::app_icon::Style::Dark));
+    let texture = match ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        Some(t) => t,
+        None => {
+            const SIZE: u32 = 128;
+            let image = egui::ColorImage::from_rgba_unmultiplied([SIZE as usize, SIZE as usize], &crate::app_icon::render_style(SIZE, style));
+            let t = ui.ctx().load_texture("about-logo", image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    let title = egui::RichText::new("Git Desktop RS").heading();
+    let galley = egui::WidgetText::from(title.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Heading);
+    let row = LOGO + GAP + galley.size().x;
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - row) / 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.add(egui::Image::new((texture.id(), egui::vec2(LOGO, LOGO))));
+        ui.label(title);
+    });
 }
 
 /// Port of `welcome/configure-git.tsx` (the account sign-in steps are out of scope).
