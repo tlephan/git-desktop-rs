@@ -257,7 +257,7 @@ Open **File > Options…** (Ctrl+,). Click **Save** to apply your changes.
 
 **Updates.** Automatic update checks are off until you tick **Check for updates automatically**.
 When on, the app checks at launch and once a day by downloading a small file that describes the
-latest release from github.com; nothing about you or your repositories is sent. When a newer
+latest release from the project's GitHub repository (raw.githubusercontent.com); nothing about you or your repositories is sent. When a newer
 version exists, a bar under the tabs links to its release page, where you download the installer.
 **Skip this version** hides the bar until the next release. You can also check by hand with
 **Help > Check for updates** or from **About**. The check uses the system `curl`, so it follows

@@ -19,7 +19,7 @@ analytics. Everything else is in scope for parity.
 |---|---|---|---|
 | `main-process/main.ts`, `app-window.ts` | `gd-app/src/main.rs` (eframe) | ✅ | Single native process; window size and position persisted by eframe |
 | `main-process/menu/*` | `gd-app/src/app.rs` (`menu_bar`, `run_menu_action`, `handle_shortcuts`) | ✅ | Same menu structure and accelerators (Windows layout) |
-| `main-process/squirrel-updater.ts`, `ui/lib/update-store.ts`, `ui/banners/update-available.tsx` | `gd-core/src/updater.rs`, `store.rs` (`check_for_updates`), `gd-app/src/app.rs` (`update_banner`) | 🟡 | Opt-in check (Options > Advanced, off by default) of the `latest.json` the release workflow attaches; banner links to the release page. No download or install |
+| `main-process/squirrel-updater.ts`, `ui/lib/update-store.ts`, `ui/banners/update-available.tsx` | `gd-core/src/updater.rs`, `store.rs` (`check_for_updates`), `gd-app/src/app.rs` (`update_banner`) | 🟡 | Opt-in check (Options > Advanced, off by default) of the `latest.json` committed at the repository root (fetched raw from `main`); banner links to the release page. No download or install |
 | `ui/installing-update`, `ui/release-notes` | `dialogs/misc.rs` (`about`) | 🟡 | About shows the update status and the manifest's release notes |
 | `main-process/exception-reporting.ts`, `lib/stats/*`, `crash/*` | – | 🚫 | Telemetry. Worker panics are caught and shown as an error dialog (`gd-core/src/worker.rs`) |
 | `ui/dispatcher/dispatcher.ts` | `gd-core/src/store.rs` (`AppStore` methods) | ✅ | Actions run on per-repo read/write worker threads |

@@ -2,9 +2,10 @@
 //! `ui/lib/update-store.ts` check for, download and install updates; this
 //! only checks and tells the user. Downloading and installing are not ported.
 //!
-//! The release workflow (`.github/workflows/build.yml`) attaches a small
-//! `latest.json` manifest to every GitHub Release. The check downloads the
-//! one of the latest release and compares its version with this build's.
+//! A small `latest.json` manifest at the root of the repository describes the
+//! latest release; it is edited and committed by hand when a release ships.
+//! The check downloads its raw content from the `main` branch and compares
+//! its version with this build's.
 //! The request is a plain HTTPS GET with the app version in the User-Agent:
 //! nothing about the user or their repositories is sent.
 //!
@@ -16,9 +17,9 @@
 use serde::Deserialize;
 use std::process::{Command, Stdio};
 
-/// The manifest of the latest release. GitHub redirects this to the asset of
-/// whichever release is marked latest, without using its rate-limited API.
-pub const MANIFEST_URL: &str = "https://github.com/tlephan/git-desktop-rs/releases/latest/download/latest.json";
+/// The manifest of the latest release: the raw `latest.json` on `main`,
+/// served without GitHub's rate-limited API.
+pub const MANIFEST_URL: &str = "https://raw.githubusercontent.com/tlephan/git-desktop-rs/main/latest.json";
 
 /// The releases page. A manifest's release link must point below it.
 pub const RELEASES_URL: &str = "https://github.com/tlephan/git-desktop-rs/releases";
@@ -137,9 +138,9 @@ fn fetch_manifest() -> Result<String, String> {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Err(match out.status.code() {
         // DNS, connection and timeout failures.
-        Some(5 | 6 | 7 | 28 | 35) => format!("Could not reach github.com. Check your network connection or proxy settings.\n\n{stderr}"),
-        // HTTP error, most likely 404: the latest release has no manifest.
-        Some(22) => format!("No update information was found for the latest release.\n\n{stderr}"),
+        Some(5 | 6 | 7 | 28 | 35) => format!("Could not reach raw.githubusercontent.com. Check your network connection or proxy settings.\n\n{stderr}"),
+        // HTTP error, most likely 404: latest.json is missing from main.
+        Some(22) => format!("No update information was found.\n\n{stderr}"),
         _ => format!("The update check failed.\n\n{stderr}"),
     })
 }

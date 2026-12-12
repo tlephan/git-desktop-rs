@@ -109,18 +109,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # The app's update check (Options > Advanced, off by default) reads this
-      # from releases/latest/download/latest.json; see gd-core/src/updater.rs.
-      - name: Write update manifest
-        run: |
-          tag="$GITHUB_REF_NAME"
-          jq -n \
-            --arg version "${tag#v}" \
-            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" \
-            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{version: $version, url: $url, pub_date: $pub_date, notes: ""}' > dist/latest.json
-          cat dist/latest.json
-
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
