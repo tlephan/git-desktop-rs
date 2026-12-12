@@ -40,6 +40,9 @@ pub fn about(ctx: &egui::Context, store: &mut AppStore) -> bool {
                 Some(v) => ui.label(format!("Using {v}")),
                 None => ui.label(egui::RichText::new("git was not found on PATH").color(p.error)),
             };
+            if store.git_missing && ui.link("Download Git").clicked() {
+                store.open_url(gd_core::integrations::GIT_DOWNLOAD_URL.into());
+            }
             ui.label(egui::RichText::new(format!("Data folder: {}", store.data_dir().display())).small().color(p.text_secondary));
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Based on GitHub Desktop (MIT License). Licensed under the MIT License.").small());
@@ -84,7 +87,7 @@ fn about_title(ui: &mut Ui) {
 
 /// Port of `welcome/configure-git.tsx` (the account sign-in steps are out of scope).
 pub fn welcome(ctx: &egui::Context, store: &mut AppStore, name: &mut String, email: &mut String, loaded: &mut bool) -> bool {
-    if !*loaded && (store.global_identity.name.is_some() || store.global_identity.email.is_some() || store.git_version.is_some()) {
+    if !*loaded && (store.global_identity.name.is_some() || store.global_identity.email.is_some() || store.git_version.is_some() || store.git_missing) {
         *name = store.global_identity.name.clone().unwrap_or_default();
         *email = store.global_identity.email.clone().unwrap_or_default();
         *loaded = true;
@@ -94,8 +97,12 @@ pub fn welcome(ctx: &egui::Context, store: &mut AppStore, name: &mut String, ema
     let open = window(ctx, "Welcome to git-desktop-rs", 460.0, |ui| {
         ui.label("Configure Git: this information identifies the commits you create. Anyone will be able to see it if you publish commits.");
         ui.add_space(8.0);
-        if store.git_version.is_none() && *loaded {
-            error_text(ui, "git was not found. Install Git and make sure it is on your PATH (or set GIT_DESKTOP_GIT).");
+        if store.git_missing {
+            error_text(ui, "Git was not found. Install Git, then restart Git Desktop RS. If Git is installed somewhere else, add it to PATH or set GIT_DESKTOP_GIT to git's path.");
+            if ui.link("Download Git").on_hover_text(gd_core::integrations::GIT_DOWNLOAD_URL).clicked() {
+                store.open_url(gd_core::integrations::GIT_DOWNLOAD_URL.into());
+            }
+            ui.add_space(6.0);
         }
         super::field(ui, "Name", name, "Your Name");
         super::field(ui, "Email", email, "your-email@example.com");

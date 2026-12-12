@@ -117,6 +117,9 @@ pub struct AppStore {
     pub editors: Vec<FoundEditor>,
     pub shells: Vec<FoundShell>,
     pub git_version: Option<String>,
+    /// The startup check ran and `git --version` failed: git is not
+    /// installed, not on PATH, or cannot run.
+    pub git_missing: bool,
     pub global_identity: gd_git::config::Identity,
     /// Credentials entered by the user this session, keyed by origin
     /// (`scheme://host[:port]`, see `gd_git::askpass::credential_origin`).
@@ -237,6 +240,7 @@ impl AppStore {
             editors: Vec::new(),
             shells: Vec::new(),
             git_version: None,
+            git_missing: false,
             global_identity: Default::default(),
             credentials: HashMap::new(),
             persistence,
@@ -502,6 +506,7 @@ impl AppStore {
             let shells = integrations::find_shells();
             let identity = gd_git::config::get_identity(None);
             Box::new(move |s: &mut AppStore| {
+                s.git_missing = version.is_none();
                 s.git_version = version;
                 s.editors = editors;
                 s.shells = shells;

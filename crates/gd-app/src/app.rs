@@ -262,6 +262,9 @@ impl eframe::App for GitDesktopApp {
             });
         toolbar::show(ui, &mut self.store, &mut self.ui);
         tabs::show(ui, &mut self.store, &mut self.ui);
+        if self.store.git_missing {
+            egui::Panel::top("git_missing").frame(egui::Frame::NONE.fill(p.background)).show_separator_line(false).show(ui, |ui| git_missing_banner(ui, &mut self.ui));
+        }
         self.main_content(ui, &p);
         toolbar::show_foldouts(ctx, &mut self.store, &mut self.ui);
         dialogs::show(ctx, &mut self.store, &mut self.ui, &mut self.hl);
@@ -293,6 +296,16 @@ impl eframe::App for GitDesktopApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.store.shutdown();
     }
+}
+
+/// Shown above everything while git cannot be found: nothing works without it.
+/// The app reads PATH when it starts, so a fresh install needs a restart.
+fn git_missing_banner(ui: &mut egui::Ui, uis: &mut UiState) {
+    crate::widgets::banner(ui, "Git was not found. Install Git, then restart Git Desktop RS.", |ui| {
+        if ui.button("Download Git").on_hover_text(gd_core::integrations::GIT_DOWNLOAD_URL).clicked() {
+            uis.defer(|s, _| s.open_url(gd_core::integrations::GIT_DOWNLOAD_URL.into()));
+        }
+    });
 }
 
 impl GitDesktopApp {

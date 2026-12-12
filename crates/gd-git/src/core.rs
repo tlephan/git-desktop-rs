@@ -322,7 +322,7 @@ where
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::Other(
-                "Git could not be found. Install Git and make sure it is on your PATH, or set GIT_DESKTOP_GIT."
+                "Git could not be found. Install Git from https://git-scm.com/downloads and make sure it is on your PATH, or set GIT_DESKTOP_GIT."
                     .into(),
             )
         } else {
