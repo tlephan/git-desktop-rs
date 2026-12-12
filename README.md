@@ -7,7 +7,9 @@ Electron, React and TypeScript with a single native binary built on
 
 **Not included:** GitHub.com / GitHub Enterprise integration (sign-in, accounts, pull
 requests, CI checks, publishing to GitHub, issue linking, Copilot) and telemetry. The app never
-sends usage data anywhere. Remote operations go through the `git` CLI, so your existing
+sends usage data anywhere, and makes no network request of its own unless you turn on the update
+check (Options > Advanced, off by default), which downloads a small file from github.com once a
+day. Remote operations go through the `git` CLI, so your existing
 credential helpers (Git Credential Manager, `osxkeychain`, `libsecret`, SSH agents) keep working.
 If HTTPS authentication fails, the app asks for a username and password and keeps them in
 memory only.

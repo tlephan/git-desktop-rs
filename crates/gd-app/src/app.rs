@@ -12,7 +12,7 @@ use crate::tabs;
 use crate::toolbar;
 use crate::widgets::empty_header;
 use egui::{Key, KeyboardShortcut, Modifiers};
-use gd_core::{AppStore, Notice, RepoLoadState, RepositorySection};
+use gd_core::{AppStore, Notice, RepoLoadState, RepositorySection, UpdateStatus};
 use gd_models::*;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -262,6 +262,7 @@ impl eframe::App for GitDesktopApp {
             });
         toolbar::show(ui, &mut self.store, &mut self.ui);
         tabs::show(ui, &mut self.store, &mut self.ui);
+        update_banner(ui, &mut self.store, &p);
         self.main_content(ui, &p);
         toolbar::show_foldouts(ctx, &mut self.store, &mut self.ui);
         dialogs::show(ctx, &mut self.store, &mut self.ui, &mut self.hl);
@@ -670,6 +671,40 @@ fn unsafe_repository(ui: &mut egui::Ui, uis: &mut UiState, path: &str) {
     });
 }
 
+/// The "update available" bar under the tabs. Port of `ui/banners/update-available.tsx`.
+fn update_banner(ui: &mut egui::Ui, store: &mut AppStore, p: &Palette) {
+    let UpdateStatus::Available(info) = &store.update_status else {
+        return;
+    };
+    if !store.show_update_banner {
+        return;
+    }
+    let info = info.clone();
+    egui::Panel::top("update_banner")
+        .frame(egui::Frame::NONE.fill(p.surface).inner_margin(egui::Margin::symmetric(12, 6)))
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            ui.painter().hline(r.x_range(), r.bottom() + 5.5, egui::Stroke::new(1.0, p.border));
+            ui.horizontal(|ui| {
+                icons::show(ui, Icon::Info, 16.0, p.accent);
+                ui.label(egui::RichText::new(format!("Git Desktop RS {} is available.", info.version)).color(p.text).strong());
+                ui.label(egui::RichText::new(format!("You have {}.", gd_core::updater::current_version())).color(p.text_secondary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_button(ui, Icon::X, "Dismiss").clicked() {
+                        store.dismiss_update_banner();
+                    }
+                    if ui.button("Skip this version").clicked() {
+                        store.skip_update(info.version.clone());
+                    }
+                    if icons::button(ui, Icon::LinkExternal, "View release").clicked() {
+                        store.open_url(info.url.clone());
+                    }
+                });
+            });
+        });
+}
+
 fn show_toasts(ctx: &egui::Context, store: &AppStore, p: &Palette) {
     if store.toasts.is_empty() {
         return;
@@ -737,6 +772,7 @@ pub enum MenuAction {
     SquashMerge,
     Rebase,
     About,
+    CheckForUpdates,
     OpenDataDir,
 }
 
@@ -825,6 +861,7 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
     ui.menu_button("Help", |ui| {
         a(item(ui, "Show app data folder", "", true), MenuAction::OpenDataDir);
         ui.separator();
+        a(item(ui, "Check for updates", "", store.update_status != UpdateStatus::Checking), MenuAction::CheckForUpdates);
         a(item(ui, "About git-desktop-rs", "", true), MenuAction::About);
     });
     if let Some(act) = action {
@@ -850,6 +887,7 @@ pub fn run_menu_action(ctx: &egui::Context, store: &mut AppStore, uis: &mut UiSt
         MenuAction::Preferences => uis.open(dialogs::misc::preferences_dialog(store)),
         MenuAction::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         MenuAction::About => uis.open(Dialog::About),
+        MenuAction::CheckForUpdates => store.check_for_updates(true),
         MenuAction::OpenDataDir => {
             let dir = store.data_dir().to_path_buf();
             let _ = std::fs::create_dir_all(&dir);

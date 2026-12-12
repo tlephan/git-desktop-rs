@@ -9,6 +9,7 @@
 use crate::integrations::{self, FoundEditor, FoundShell};
 use crate::persist::{data_dir, Persistence, RepositoriesFile, SessionFile};
 use crate::repo_state::*;
+use crate::updater::{self, UpdateInfo};
 use crate::watcher::RepoWatcher;
 use crate::worker::{spawn_detached, spawn_worker, Job, Queue, Update, Waker};
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -77,6 +78,18 @@ pub struct Toast {
     pub is_error: bool,
 }
 
+/// Where the update check stands. Port of `UpdateStatus` in
+/// `ui/lib/update-store.ts`, without the download and install states.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum UpdateStatus {
+    #[default]
+    NotChecked,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Failed(String),
+}
+
 /// A repository being cloned.
 #[derive(Debug, Clone)]
 pub struct CloningRepository {
@@ -118,6 +131,12 @@ pub struct AppStore {
     pub shells: Vec<FoundShell>,
     pub git_version: Option<String>,
     pub global_identity: gd_git::config::Identity,
+    pub update_status: UpdateStatus,
+    /// Show the "update available" banner. Cleared when the user dismisses
+    /// it or skips the release.
+    pub show_update_banner: bool,
+    /// When the last update check finished this session.
+    last_update_check: Option<Instant>,
     /// Credentials entered by the user this session, keyed by origin
     /// (`scheme://host[:port]`, see `gd_git::askpass::credential_origin`).
     credentials: HashMap<String, Credentials>,
@@ -238,6 +257,9 @@ impl AppStore {
             shells: Vec::new(),
             git_version: None,
             global_identity: Default::default(),
+            update_status: UpdateStatus::NotChecked,
+            show_update_banner: false,
+            last_update_check: None,
             credentials: HashMap::new(),
             persistence,
             updates_tx,
@@ -439,6 +461,12 @@ impl AppStore {
         }
         if self.last_background_check.elapsed() > Duration::from_secs(60) {
             self.last_background_check = Instant::now();
+            // Opt-in: the first check comes about a minute after launch, so
+            // it doesn't compete with loading the startup repository.
+            let update_due = self.last_update_check.is_none_or(|t| t.elapsed() >= updater::CHECK_INTERVAL);
+            if self.preferences.check_for_updates && !self.environment_pending && update_due && self.update_status != UpdateStatus::Checking {
+                self.check_for_updates(false);
+            }
             let interval = self.preferences.background_fetch_interval_minutes;
             // Every open tab is kept up to date, not only the one shown.
             let tabs = if interval > 0 { self.open_tabs.clone() } else { Vec::new() };
@@ -2830,6 +2858,62 @@ impl AppStore {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Other".into()),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Updates
+    // -----------------------------------------------------------------------
+
+    /// Look for a newer release. `manual` checks come from the user and
+    /// report every outcome; automatic ones only raise the banner, and not
+    /// for a release the user skipped.
+    pub fn check_for_updates(&mut self, manual: bool) {
+        if self.update_status == UpdateStatus::Checking {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        self.run_detached(move || {
+            let res = updater::check();
+            Box::new(move |s: &mut AppStore| s.apply_update_check(res, manual))
+        });
+    }
+
+    fn apply_update_check(&mut self, res: Result<Option<UpdateInfo>, String>, manual: bool) {
+        self.last_update_check = Some(Instant::now());
+        match res {
+            Ok(Some(info)) => {
+                let skipped = self.preferences.skipped_update_version.as_deref() == Some(info.version.as_str());
+                if manual || !skipped {
+                    self.show_update_banner = true;
+                }
+                self.update_status = UpdateStatus::Available(info);
+            }
+            Ok(None) => {
+                self.update_status = UpdateStatus::UpToDate;
+                self.show_update_banner = false;
+                if manual {
+                    self.toast(format!("Git Desktop RS {} is the latest version", updater::current_version()));
+                }
+            }
+            Err(e) => {
+                log::warn!("update check failed: {e}");
+                if manual {
+                    self.push_error("Couldn't check for updates", &e);
+                }
+                self.update_status = UpdateStatus::Failed(e);
+            }
+        }
+    }
+
+    pub fn dismiss_update_banner(&mut self) {
+        self.show_update_banner = false;
+    }
+
+    /// Hide the banner for this release, now and in later checks.
+    pub fn skip_update(&mut self, version: String) {
+        self.preferences.skipped_update_version = Some(version);
+        self.save_preferences();
+        self.show_update_banner = false;
     }
 
     /// Mark that the welcome flow was completed.

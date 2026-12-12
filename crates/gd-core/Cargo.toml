@@ -19,6 +19,7 @@ open.workspace = true
 chrono.workspace = true
 regex.workspace = true
 trash.workspace = true
+semver.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
