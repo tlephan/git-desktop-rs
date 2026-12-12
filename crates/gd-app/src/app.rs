@@ -161,8 +161,50 @@ pub fn app_title() -> String {
 /// The window and taskbar icon, drawn at 256 px (eframe scales it down per
 /// DPI). The same drawing is embedded in the Windows .exe by `build.rs`.
 pub fn app_icon() -> egui::IconData {
+    icon_data(crate::app_icon::Style::Rust)
+}
+
+fn icon_data(style: crate::app_icon::Style) -> egui::IconData {
     const SIZE: u32 = 256;
-    egui::IconData { rgba: crate::app_icon::render(SIZE), width: SIZE, height: SIZE }
+    egui::IconData { rgba: crate::app_icon::render_style(SIZE, style), width: SIZE, height: SIZE }
+}
+
+/// Shows the dark icon in the title bar and taskbar while the app is in its
+/// dark theme (including System when the OS is dark), and the rust-orange one
+/// otherwise. The window starts with the orange icon from `app_icon`.
+fn sync_window_icon(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOWING_DARK: AtomicBool = AtomicBool::new(false);
+    let dark = ctx.theme() == egui::Theme::Dark;
+    if SHOWING_DARK.swap(dark, Ordering::Relaxed) != dark {
+        let style = if dark { crate::app_icon::Style::Dark } else { crate::app_icon::Style::Rust };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon_data(style)))));
+    }
+}
+
+/// Keeps the native title bar dark in both themes, to match the dark menu
+/// bar and toolbar under it. egui would otherwise follow the theme
+/// preference, so its sync is turned off. On Windows, winit puts the system
+/// colours back on any settings change, so the dark bar is set again when the
+/// window regains focus or the system theme changes. Setting it does not
+/// change the system theme egui reads, so the System theme still works.
+fn sync_title_bar(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // The system theme last seen: 0 not yet, 1 unknown, 2 light, 3 dark.
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    let system_theme = match ctx.input(|i| i.raw.system_theme) {
+        None => 1,
+        Some(egui::Theme::Light) => 2,
+        Some(egui::Theme::Dark) => 3,
+    };
+    let previous = SEEN.swap(system_theme, Ordering::Relaxed);
+    if previous == 0 {
+        ctx.options_mut(|o| o.sync_window_theme = false);
+    }
+    let focused = ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
+    if previous != system_theme || focused {
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+    }
 }
 
 impl eframe::App for GitDesktopApp {
@@ -178,6 +220,8 @@ impl eframe::App for GitDesktopApp {
             theme::apply(ctx, self.store.preferences.theme, self.store.preferences.zoom_factor);
             self.ui.applied_theme = Some((self.store.preferences.theme, zoom_key));
         }
+        sync_window_icon(ctx);
+        sync_title_bar(ctx);
 
         self.drain_notices();
         self.handle_dropped_files(ctx);

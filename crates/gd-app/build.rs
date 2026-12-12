@@ -31,7 +31,7 @@ fn embed_windows_icon() {
 /// the 1-bit AND mask the format still requires).
 #[cfg(windows)]
 fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes.iter().map(|&n| bmp_image(n, &app_icon::render(n))).collect();
+    let images: Vec<Vec<u8>> = sizes.iter().map(|&n| bmp_image(n, &app_icon::render_style(n, app_icon::Style::Rust))).collect();
     let mut buf = Vec::new();
     buf.extend_from_slice(&[0, 0, 1, 0]);
     buf.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
