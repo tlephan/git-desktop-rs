@@ -182,28 +182,44 @@ fn sync_window_icon(ctx: &egui::Context) {
     }
 }
 
-/// Keeps the native title bar dark in both themes, to match the dark menu
-/// bar and toolbar under it. egui would otherwise follow the theme
-/// preference, so its sync is turned off. On Windows, winit puts the system
-/// colours back on any settings change, so the dark bar is set again when the
-/// window regains focus or the system theme changes. Setting it does not
-/// change the system theme egui reads, so the System theme still works.
+/// Keeps the native title bar in the app's theme: dark with white text in
+/// the dark theme, light with black text in the light theme (System follows
+/// the OS). egui's own sync is turned off because it would pass "follow the
+/// system" through for System. On Windows, winit puts the system colours back
+/// on any settings change, so the bar is set again when the window regains
+/// focus, the system theme changes or the app theme changes. Setting it does
+/// not change the system theme egui reads, so the System theme still works.
+///
+/// egui-winit applies `SetTheme` on Windows by sending the window
+/// `WM_NCACTIVATE` off then on, which winit reports as a focus loss and gain.
+/// Focus gains shortly after a send are ours and are ignored: answering them
+/// would send `SetTheme` every frame and the title bar would flash forever.
 fn sync_title_bar(ctx: &egui::Context) {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    // The system theme last seen: 0 not yet, 1 unknown, 2 light, 3 dark.
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+    // The (system theme, app theme) last seen, packed: 0 not yet, otherwise
+    // 1 + system * 2 + app, with system 0 unknown, 1 light, 2 dark and app
+    // 0 light, 1 dark.
     static SEEN: AtomicU8 = AtomicU8::new(0);
+    // `input.time` of the last send, as f64 bits.
+    static SENT_AT: AtomicU64 = AtomicU64::new(0);
+    const ECHO_SECS: f64 = 0.5;
     let system_theme = match ctx.input(|i| i.raw.system_theme) {
-        None => 1,
-        Some(egui::Theme::Light) => 2,
-        Some(egui::Theme::Dark) => 3,
+        None => 0,
+        Some(egui::Theme::Light) => 1,
+        Some(egui::Theme::Dark) => 2,
     };
-    let previous = SEEN.swap(system_theme, Ordering::Relaxed);
+    let dark = ctx.theme() == egui::Theme::Dark;
+    let seen = 1 + system_theme * 2 + u8::from(dark);
+    let previous = SEEN.swap(seen, Ordering::Relaxed);
     if previous == 0 {
         ctx.options_mut(|o| o.sync_window_theme = false);
     }
-    let focused = ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
-    if previous != system_theme || focused {
-        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+    let (now, focused) = ctx.input(|i| (i.time, i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))));
+    let echo = previous != 0 && now - f64::from_bits(SENT_AT.load(Ordering::Relaxed)) < ECHO_SECS;
+    if previous != seen || (focused && !echo) {
+        SENT_AT.store(now.to_bits(), Ordering::Relaxed);
+        let theme = if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
     }
 }
 

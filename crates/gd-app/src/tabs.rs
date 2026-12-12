@@ -12,7 +12,7 @@ use crate::widgets;
 use egui::{Rect, Sense, Stroke, Ui};
 use gd_core::AppStore;
 
-const TAB_HEIGHT: f32 = 32.0;
+const TAB_HEIGHT: f32 = 36.0;
 const TAB_MIN_WIDTH: f32 = 110.0;
 const TAB_MAX_WIDTH: f32 = 220.0;
 /// Left padding, the 16 px icon and the gap before the name.
@@ -42,8 +42,8 @@ pub fn show(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState) {
 }
 
 fn tab_row(ui: &mut Ui, store: &AppStore, uis: &mut UiState, p: &Palette) {
-    let font = egui::FontId::proportional(12.5);
-    let active_font = theme::semibold(12.5);
+    let font = egui::FontId::proportional(14.0);
+    let active_font = theme::semibold(14.0);
     let mut rects: Vec<Rect> = Vec::with_capacity(store.open_tabs.len());
     let mut dragging: Option<usize> = None;
     let mut dropped: Option<usize> = None;
