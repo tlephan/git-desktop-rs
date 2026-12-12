@@ -46,8 +46,18 @@ memory only.
 
 ### Why it's faster
 
-- One native process instead of Electron's main process plus renderer. The binary is a few MB
-  and starts in well under a second.
+Measured on Windows 11 against GitHub Desktop 4.0.0, on the same machine:
+
+| | Git Desktop RS | GitHub Desktop |
+|---|---|---|
+| Memory when idle (private bytes) | **~95 MB**, 1 process | ~330 MB, 4 processes |
+| Installed size | **23 MB** | 692 MB |
+| Launch to visible window (warm) | **0.43 s** | 0.76 s |
+
+That is about 3.5 times less memory and a 30 times smaller install. GitHub Desktop's install
+includes its own copy of git (108 MB), and Git Desktop RS uses the git you already have installed.
+
+- One native process instead of Electron's main, GPU, network and renderer processes.
 - Git commands run on per-repository worker threads: a serial read queue for status, diffs and
   history, and a serial write queue for commits, checkouts and network operations. The UI thread
   never blocks.
