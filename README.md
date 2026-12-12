@@ -1,3 +1,6 @@
+
+<img src="./assets/logo.png" alt="Git Desktop RS" width="100px"/>
+
 # Git Desktop RS
 
 A native Rust rewrite of [GitHub Desktop](https://github.com/desktop/desktop) as a
@@ -12,7 +15,7 @@ credential helpers (Git Credential Manager, `osxkeychain`, `libsecret`, SSH agen
 If HTTPS authentication fails, the app asks for a username and password and keeps them in
 memory only.
 
-![Git Desktop RS Screenshot](git-desktop-rs.png)
+![Git Desktop RS Screenshot](./assets/git-desktop-rs.png)
 
 ## Features
 
