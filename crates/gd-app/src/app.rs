@@ -182,6 +182,31 @@ fn sync_window_icon(ctx: &egui::Context) {
     }
 }
 
+/// Keeps the native title bar dark in both themes, to match the dark menu
+/// bar and toolbar under it. egui would otherwise follow the theme
+/// preference, so its sync is turned off. On Windows, winit puts the system
+/// colours back on any settings change, so the dark bar is set again when the
+/// window regains focus or the system theme changes. Setting it does not
+/// change the system theme egui reads, so the System theme still works.
+fn sync_title_bar(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // The system theme last seen: 0 not yet, 1 unknown, 2 light, 3 dark.
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    let system_theme = match ctx.input(|i| i.raw.system_theme) {
+        None => 1,
+        Some(egui::Theme::Light) => 2,
+        Some(egui::Theme::Dark) => 3,
+    };
+    let previous = SEEN.swap(system_theme, Ordering::Relaxed);
+    if previous == 0 {
+        ctx.options_mut(|o| o.sync_window_theme = false);
+    }
+    let focused = ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
+    if previous != system_theme || focused {
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+    }
+}
+
 impl eframe::App for GitDesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
@@ -196,6 +221,7 @@ impl eframe::App for GitDesktopApp {
             self.ui.applied_theme = Some((self.store.preferences.theme, zoom_key));
         }
         sync_window_icon(ctx);
+        sync_title_bar(ctx);
 
         self.drain_notices();
         self.handle_dropped_files(ctx);
