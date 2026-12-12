@@ -30,7 +30,7 @@ flowchart LR
 |---|---|---|
 | `gd-models` | Domain types with no I/O: `Repository`, `Branch`, `Commit`, `Diff`, `WorkingDirectoryStatus`, `Preferences`, `Progress` and similar. | `status`, `diff`, `commit`, `branch`, `repository` |
 | `gd-git` | One function per git operation. Each one runs `git` through `core::git_with`, then parses what it prints into `gd-models` types. | `core` (process spawning, errors), `status`, `diff`, `patch`, `stage`, `log`, `refs`, `network`, `multi` (merge, rebase, cherry-pick, squash, reorder), `askpass` |
-| `gd-core` | `AppStore`, the single source of application state, plus the background workers, the file watcher, persistence and the editor/shell integrations. | `store`, `repo_state`, `worker`, `watcher`, `persist`, `integrations`, `templates` |
+| `gd-core` | `AppStore`, the single source of application state, plus the background workers, the file watcher, persistence and the editor/shell integrations. | `store`, `repo_state`, `worker`, `watcher`, `persist`, `integrations`, `templates`, `updater` (opt-in update check through the system `curl`) |
 | `gd-app` | The egui UI and `main.rs`. It reads state from `AppStore` and calls its methods; it never runs git itself. | `app` (shell, menu, shortcuts), `toolbar`, `changes`, `history`, `diff_view`, `dialogs/*`, `theme`, `widgets`, `icons`, `highlight` |
 
 ## Threads
