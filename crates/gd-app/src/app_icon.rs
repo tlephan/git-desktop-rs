@@ -18,12 +18,6 @@ pub enum Style {
     Rust,
 }
 
-/// Renders the default (rust orange) style at `size` x `size` pixels as
-/// straight RGBA.
-pub fn render(size: u32) -> Vec<u8> {
-    render_style(size, Style::Rust)
-}
-
 /// Renders `style` at `size` x `size` pixels as straight (not premultiplied)
 /// RGBA, row by row from the top. Drawn from signed distance fields, so edges
 /// are anti-aliased at any size.
