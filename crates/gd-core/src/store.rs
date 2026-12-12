@@ -2838,7 +2838,8 @@ impl AppStore {
         parse_remote(&remote.url)?.web_url()
     }
 
-    /// Group label for a repository in the list (by remote host/owner).
+    /// Group label for a repository in the list: the remote host and the
+    /// first element of the owner path, e.g. `github.com / owner`.
     pub fn repository_group_label(&self, repo: &Repository) -> String {
         if let Some(g) = &repo.group {
             return g.clone();
@@ -2850,8 +2851,8 @@ impl AppStore {
                 .get(&repo.id)
                 .and_then(|s| s.remote.as_ref())
                 .and_then(|r| parse_remote(&r.url))
-                .map(|p| match p.owner {
-                    Some(o) => format!("{} / {}", p.hostname, o),
+                .map(|p| match p.owner.as_deref().and_then(|o| o.split('/').find(|s| !s.is_empty())) {
+                    Some(first) => format!("{} / {}", p.hostname, first),
                     None => p.hostname,
                 })
                 .filter(|s| !s.is_empty())

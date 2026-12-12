@@ -159,11 +159,20 @@ fn read_first(paths: &[String]) -> Option<Vec<u8>> {
     paths.iter().find_map(|p| std::fs::read(p).ok())
 }
 
-/// Use the platform UI font (Segoe UI, Noto Sans/DejaVu, Arial) and a
-/// platform monospace font, keeping egui's bundled fonts as fallbacks.
+/// Inter (UI) and JetBrains Mono (code), embedded so the app looks the same
+/// on every platform. Both are under the SIL Open Font License 1.1 and are
+/// subset to Latin and Vietnamese; see `assets/fonts/README.md`.
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+
+/// Use the bundled Inter and JetBrains Mono, then the platform UI and
+/// monospace fonts (Segoe UI, SF/Arial, Noto Sans/DejaVu; Cascadia Mono,
+/// Menlo, DejaVu Sans Mono) for characters outside their subset, then egui's
+/// own fonts.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let (regular, semibold_paths, mono): (Vec<String>, Vec<String>, Vec<String>) = if cfg!(windows) {
+    let (regular, semibold_paths, mono_paths): (Vec<String>, Vec<String>, Vec<String>) = if cfg!(windows) {
         let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
         (
             vec![format!("{dir}segoeui.ttf")],
@@ -197,23 +206,28 @@ pub fn install_fonts(ctx: &egui::Context) {
             ],
         )
     };
+    let font = |bytes: Vec<u8>| std::sync::Arc::new(egui::FontData::from_owned(bytes));
     let fallbacks: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut proportional = Vec::new();
-    if let Some(bytes) = read_first(&regular) {
-        fonts.font_data.insert("ui-regular".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        proportional.push("ui-regular".to_string());
-    }
-    let mut semi = Vec::new();
+    fonts.font_data.insert("inter-regular".into(), std::sync::Arc::new(egui::FontData::from_static(INTER_REGULAR)));
+    fonts.font_data.insert("inter-semibold".into(), std::sync::Arc::new(egui::FontData::from_static(INTER_SEMIBOLD)));
+    let mut proportional = vec!["inter-regular".to_string()];
+    let mut semi = vec!["inter-semibold".to_string()];
     if let Some(bytes) = read_first(&semibold_paths) {
-        fonts.font_data.insert("ui-semibold".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.font_data.insert("ui-semibold".into(), font(bytes));
         semi.push("ui-semibold".to_string());
+    }
+    if let Some(bytes) = read_first(&regular) {
+        fonts.font_data.insert("ui-regular".into(), font(bytes));
+        proportional.push("ui-regular".to_string());
     }
     semi.extend(proportional.iter().cloned());
     semi.extend(fallbacks.iter().cloned());
     proportional.extend(fallbacks.iter().cloned());
-    if let Some(bytes) = read_first(&mono) {
-        fonts.font_data.insert("ui-mono".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "ui-mono".into());
+    fonts.font_data.insert("jetbrains-mono".into(), std::sync::Arc::new(egui::FontData::from_static(JETBRAINS_MONO)));
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jetbrains-mono".into());
+    if let Some(bytes) = read_first(&mono_paths) {
+        fonts.font_data.insert("ui-mono".into(), font(bytes));
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(1, "ui-mono".into());
     }
     fonts.families.insert(FontFamily::Proportional, proportional);
     fonts.families.insert(FontFamily::Name("semibold".into()), semi);

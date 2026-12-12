@@ -83,7 +83,7 @@ rebase, cherry-pick, revert, squash, reorder, undo, stash, worktrees, ignore and
 |---|---|---|---|
 | `app.tsx`, `repository.tsx`, `tab-bar.tsx` | `app.rs` | ✅ | |
 | `toolbar/*` (repository, branch, push/pull buttons) | `toolbar.rs` | ✅ | Push/pull dropdown includes force push and push tags |
-| `repositories-list/*`, `change-repository-alias` | `toolbar.rs::repository_list`, `dialogs/repo.rs` | ✅ | Grouping by remote host/owner or a custom group |
+| `repositories-list/*`, `change-repository-alias` | `toolbar.rs::repository_list`, `dialogs/repo.rs` | ✅ | Grouping by remote host and first owner path element, or a custom group |
 | `branches/*` | `toolbar.rs::branch_list` | ✅ | Pull Requests tab excluded |
 | `changes/*`, `commit-message/*` | `changes.rs` | ✅ | Co-authors take free-form `Name <email>`, with no GitHub user lookup |
 | `diff/*` (text, side-by-side, image, binary, submodule, selection) | `diff_view.rs` | 🟡 | Hunk context expansion (expand up/down) isn't ported yet |
