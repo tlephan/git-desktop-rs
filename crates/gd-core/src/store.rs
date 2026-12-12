@@ -133,6 +133,10 @@ pub struct AppStore {
     /// directory (worktree switch, relocation); results of jobs started
     /// before that are dropped instead of overwriting the new state.
     generations: HashMap<u64, u64>,
+    /// Finding git's version, editors, shells and the identity waits until
+    /// the repository restored at startup has loaded, so its git processes
+    /// don't compete with that load and with window creation.
+    environment_pending: bool,
 }
 
 fn now_secs() -> u64 {
@@ -145,6 +149,63 @@ fn now_secs() -> u64 {
 fn diff_key(base: &str) -> String {
     static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     format!("{base}#{}", GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Everything [`AppStore::full_refresh`] reads, gathered on a worker thread.
+struct RefreshData {
+    status: gd_git::Result<Option<StatusResult>>,
+    branches: Vec<Branch>,
+    tip: Tip,
+    remotes: Vec<Remote>,
+    remote: Option<Remote>,
+    default_branch: Option<Branch>,
+    recent: Vec<String>,
+    tags: Vec<Tag>,
+    stash: Option<StashEntry>,
+    worktrees: Vec<Worktree>,
+    uses_lfs: bool,
+}
+
+/// Each git command costs a process start (tens of ms on Windows), so they
+/// all run side by side and the refresh takes as long as its slowest command
+/// instead of their sum. Nothing waits on another command: HEAD is read apart
+/// from the branch list, the remote HEAD comes from the branch listing, and
+/// the stash list is filtered by branch afterwards.
+fn gather_refresh(repo: &Repo, preferred: Option<&str>) -> RefreshData {
+    fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+        h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+    std::thread::scope(|sc| {
+        let status = sc.spawn(|| gd_git::status::get_status(repo, true));
+        let head = sc.spawn(|| gd_git::refs::read_head(repo));
+        let remotes = sc.spawn(|| gd_git::refs::get_remotes(repo).unwrap_or_default());
+        let recent = sc.spawn(|| gd_git::refs::get_recent_branches(repo, 5).unwrap_or_default());
+        let tags = sc.spawn(|| gd_git::refs::get_all_tags(repo).unwrap_or_default());
+        let worktrees = sc.spawn(|| gd_git::misc::list_worktrees(repo).unwrap_or_default());
+        let stashes = sc.spawn(|| gd_git::stash::get_stashes(repo).map(|r| r.desktop_entries).unwrap_or_default());
+        let (branches, symrefs) = gd_git::refs::get_branches_and_symrefs(repo, &[]).unwrap_or_default();
+        let tip = join(head).map(|h| gd_git::refs::tip_from_head(h, &branches)).unwrap_or_default();
+        let remotes = join(remotes);
+        let remote = gd_git::refs::pick_remote(&remotes, &tip, preferred);
+        let remote_name = remote.as_ref().map(|r| r.name.as_str()).unwrap_or("origin");
+        let remote_head = format!("refs/remotes/{remote_name}/HEAD");
+        let target = symrefs.iter().find(|(r, _)| *r == remote_head).map(|(_, t)| t.as_str());
+        let default_branch = gd_git::refs::find_default_branch_from(repo, &branches, Some(remote_name), target);
+        let stash = tip.branch().and_then(|b| join(stashes).into_iter().find(|e| e.branch_name == b.name));
+        RefreshData {
+            status: join(status),
+            branches,
+            tip,
+            remotes,
+            remote,
+            default_branch,
+            recent: join(recent),
+            tags: join(tags),
+            stash,
+            worktrees: join(worktrees),
+            uses_lfs: gd_git::misc::is_using_lfs(repo),
+        }
+    })
 }
 
 fn err_string(e: &gd_git::Error) -> String {
@@ -187,8 +248,8 @@ impl AppStore {
             last_watch_refresh: Instant::now(),
             last_background_check: Instant::now(),
             generations: HashMap::new(),
+            environment_pending: true,
         };
-        store.detect_environment();
         let mut tabs: Vec<u64> = Vec::new();
         for id in repos.tabs {
             if store.repositories.iter().any(|r| r.id == id) && !tabs.contains(&id) {
@@ -206,10 +267,17 @@ impl AppStore {
         store.open_tabs = tabs;
         store.pinned_tabs = pinned;
         let selected = repos.selected.filter(|id| store.repositories.iter().any(|r| r.id == *id)).or_else(|| store.repositories.first().map(|r| r.id));
-        if let Some(id) = selected {
-            store.select_repository(id);
+        match selected {
+            Some(id) => store.select_repository(id),
+            None => store.start_deferred_environment(),
         }
         store
+    }
+
+    fn start_deferred_environment(&mut self) {
+        if std::mem::take(&mut self.environment_pending) {
+            self.detect_environment();
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -295,8 +363,9 @@ impl AppStore {
                 ..Default::default()
             },
         );
-        self.workers.remove(&(id, Queue::Read));
-        self.workers.remove(&(id, Queue::Write));
+        for q in Queue::ALL {
+            self.workers.remove(&(id, q));
+        }
         if self.selected_repository == Some(id) {
             self.watcher = None;
         }
@@ -357,6 +426,11 @@ impl AppStore {
 
     /// Periodic housekeeping: file watcher refreshes and background fetch.
     pub fn tick(&mut self) {
+        // Fallback when the startup repository's load never reported back
+        // (tab closed, repository replaced); the clock starts at creation.
+        if self.environment_pending && self.last_background_check.elapsed() > Duration::from_secs(3) {
+            self.start_deferred_environment();
+        }
         if let (Some(w), Some(id)) = (&self.watcher, self.selected_repository) {
             if self.last_watch_refresh.elapsed() > Duration::from_millis(1200) && w.take_dirty() {
                 self.last_watch_refresh = Instant::now();
@@ -534,8 +608,9 @@ impl AppStore {
         let path = self.repository(id).map(|r| r.path.clone());
         self.repositories.retain(|r| r.id != id);
         self.repo_states.remove(&id);
-        self.workers.remove(&(id, Queue::Read));
-        self.workers.remove(&(id, Queue::Write));
+        for q in Queue::ALL {
+            self.workers.remove(&(id, q));
+        }
         let tab = self.open_tabs.iter().position(|t| *t == id);
         self.open_tabs.retain(|t| *t != id);
         self.pinned_tabs.retain(|t| *t != id);
@@ -600,6 +675,16 @@ impl AppStore {
             }
         }
         self.watcher = None;
+        // Switching back to a loaded tab: its state is still current, so skip
+        // resolving the repository again and reloading history. The refresh
+        // still notices a deleted repository (status reports it missing) and
+        // a moved HEAD (which reloads history).
+        let loaded = !first_load && st.load_state == RepoLoadState::Ready && st.status_loaded;
+        if let (true, Some(repo)) = (loaded, st.repo.clone()) {
+            self.watcher = RepoWatcher::new(&repo.workdir, &repo.git_dir, self.waker.clone()).ok();
+            self.full_refresh(id);
+            return;
+        }
         self.open_repository(id);
     }
 
@@ -616,8 +701,9 @@ impl AppStore {
         self.open_tabs.remove(i);
         if !self.repo_states.get(&id).is_some_and(|s| s.is_busy()) {
             self.repo_states.remove(&id);
-            self.workers.remove(&(id, Queue::Read));
-            self.workers.remove(&(id, Queue::Write));
+            for q in Queue::ALL {
+                self.workers.remove(&(id, q));
+            }
         }
         if self.selected_repository == Some(id) {
             self.selected_repository = None;
@@ -709,10 +795,22 @@ impl AppStore {
     /// Resolve the repository on disk and do a full refresh.
     fn open_repository(&mut self, id: u64) {
         let Some(path) = self.repository(id).map(|r| r.path.clone()) else { return };
+        let preferred = self.repository(id).and_then(|r| r.workflow_preferences.preferred_remote.clone());
         self.run(id, Queue::Read, move || {
-            let t = gd_git::get_repository_type(&path);
-            let opened = match &t {
-                Ok(RepositoryType::Regular { .. }) => Some(Repo::open(&path)),
+            let (t, opened) = match gd_git::repo::open_repository(&path) {
+                Ok((t, repo)) => (Ok(t), repo.map(Ok)),
+                Err(e) => (Err(e), None),
+            };
+            // Load the repository in this same job rather than from the
+            // update: at startup the update only runs on the first frame,
+            // after the window and GL context exist, so this lets git work
+            // overlap window creation.
+            let loaded = match &opened {
+                Some(Ok(repo)) => Some(std::thread::scope(|sc| {
+                    let history = sc.spawn(|| gd_git::log::get_commits(repo, Some("HEAD"), Some(COMMIT_BATCH_SIZE), Some(0), &[]));
+                    let data = gather_refresh(repo, preferred.as_deref());
+                    (data, history.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                })),
                 _ => None,
             };
             Box::new(move |s: &mut AppStore| {
@@ -732,14 +830,27 @@ impl AppStore {
                             let waker = s.waker.clone();
                             s.watcher = RepoWatcher::new(&repo.workdir, &repo.git_dir, waker).ok();
                         }
-                        s.full_refresh(id);
-                        s.load_history(id, false);
+                        let history_busy = st.history.loading;
+                        match loaded {
+                            Some((data, history)) => {
+                                s.apply_refresh(id, data);
+                                // A load already in flight delivers its own page.
+                                if !history_busy {
+                                    s.apply_history_page(id, false, history);
+                                }
+                            }
+                            None => {
+                                s.full_refresh(id);
+                                s.load_history(id, false);
+                            }
+                        }
                     }
                     (Ok(RepositoryType::Unsafe { path }), _) => st.load_state = RepoLoadState::Unsafe(path),
                     (Ok(RepositoryType::Missing | RepositoryType::Bare), _) => st.load_state = RepoLoadState::Missing,
                     (_, Some(Err(e))) | (Err(e), _) => st.load_state = RepoLoadState::Error(err_string(&e)),
                     _ => st.load_state = RepoLoadState::Missing,
                 }
+                s.start_deferred_environment();
             })
         });
     }
@@ -1060,44 +1171,35 @@ impl AppStore {
         if let Some(st) = self.repo_states.get_mut(&id) {
             st.status_refresh_pending = true;
         }
+        let preferred = self.repository(id).and_then(|r| r.workflow_preferences.preferred_remote.clone());
         self.run(id, Queue::Read, move || {
-            let status = gd_git::status::get_status(&repo, true);
-            let branches = gd_git::refs::get_branches(&repo, &[]).unwrap_or_default();
-            let tip = gd_git::refs::get_tip(&repo, &branches).unwrap_or_default();
-            let remotes = gd_git::refs::get_remotes(&repo).unwrap_or_default();
-            let recent = gd_git::refs::get_recent_branches(&repo, 5).unwrap_or_default();
-            let tags = gd_git::refs::get_all_tags(&repo).unwrap_or_default();
-            let stash = match tip.branch() {
-                Some(b) => gd_git::stash::get_last_desktop_stash_entry_for_branch(&repo, &b.name).ok().flatten(),
-                None => None,
-            };
-            let worktrees = gd_git::misc::list_worktrees(&repo).unwrap_or_default();
-            let uses_lfs = gd_git::misc::is_using_lfs(&repo);
-            Box::new(move |s: &mut AppStore| {
-                let preferred = s.repository(id).and_then(|r| r.workflow_preferences.preferred_remote.clone());
-                if let Some(st) = s.repo_states.get_mut(&id) {
-                    let remote = gd_git::refs::pick_remote(&remotes, &tip, preferred.as_deref());
-                    st.default_branch = gd_git::refs::find_default_branch(&repo, &branches, remote.as_ref().map(|r| r.name.as_str()));
-                    st.branches = branches;
-                    st.tip = tip;
-                    st.remotes = remotes;
-                    st.remote = remote;
-                    st.recent_branches = recent;
-                    st.tags = tags;
-                    st.worktrees = worktrees;
-                    st.uses_lfs = uses_lfs;
-                    let stash_changed = st.changes.stash_entry.as_ref().map(|e| &e.stash_sha) != stash.as_ref().map(|e| &e.stash_sha);
-                    st.changes.stash_entry = stash;
-                    if stash_changed {
-                        st.changes.stash_files.clear();
-                        if st.changes.selection == ChangesSelection::Stash {
-                            st.changes.selection = ChangesSelection::WorkingDirectory;
-                        }
-                    }
-                }
-                s.apply_status(id, status);
-            })
+            let data = gather_refresh(&repo, preferred.as_deref());
+            Box::new(move |s: &mut AppStore| s.apply_refresh(id, data))
         });
+    }
+
+    fn apply_refresh(&mut self, id: u64, data: RefreshData) {
+        let RefreshData { status, branches, tip, remotes, remote, default_branch, recent, tags, stash, worktrees, uses_lfs } = data;
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.default_branch = default_branch;
+            st.branches = branches;
+            st.tip = tip;
+            st.remotes = remotes;
+            st.remote = remote;
+            st.recent_branches = recent;
+            st.tags = tags;
+            st.worktrees = worktrees;
+            st.uses_lfs = uses_lfs;
+            let stash_changed = st.changes.stash_entry.as_ref().map(|e| &e.stash_sha) != stash.as_ref().map(|e| &e.stash_sha);
+            st.changes.stash_entry = stash;
+            if stash_changed {
+                st.changes.stash_files.clear();
+                if st.changes.selection == ChangesSelection::Stash {
+                    st.changes.selection = ChangesSelection::WorkingDirectory;
+                }
+            }
+        }
+        self.apply_status(id, status);
     }
 
     /// Refresh only `git status` (coalesced).
@@ -1768,42 +1870,44 @@ impl AppStore {
         }
         st.history.loading = true;
         let skip = if more { st.history.commits.len() } else { 0 };
-        self.run(id, Queue::Read, move || {
+        self.run(id, Queue::History, move || {
             let res = gd_git::log::get_commits(&repo, Some("HEAD"), Some(COMMIT_BATCH_SIZE), Some(skip), &[]);
-            Box::new(move |s: &mut AppStore| {
-                let mut select_first = None;
-                let mut reload = false;
-                if let Some(st) = s.repo_states.get_mut(&id) {
-                    st.history.loading = false;
-                    reload = std::mem::take(&mut st.history.reload_requested);
-                    match res {
-                        // A next page computed against the old HEAD; the
-                        // pending reload replaces the list anyway.
-                        Ok(_) if more && reload => {}
-                        Ok(commits) => {
-                            st.history.has_more = commits.len() == COMMIT_BATCH_SIZE;
-                            if more {
-                                st.history.commits.extend(commits);
-                            } else {
-                                st.history.commits = commits;
-                                // Keep the selection if those commits still exist.
-                                let still = st.history.selected_shas.iter().all(|sha| st.history.commits.iter().any(|c| &c.sha == sha));
-                                if st.history.selected_shas.is_empty() || !still {
-                                    select_first = st.history.commits.first().map(|c| c.sha.clone());
-                                }
-                            }
+            Box::new(move |s: &mut AppStore| s.apply_history_page(id, more, res))
+        });
+    }
+
+    fn apply_history_page(&mut self, id: u64, more: bool, res: gd_git::Result<Vec<Commit>>) {
+        let mut select_first = None;
+        let mut reload = false;
+        if let Some(st) = self.repo_states.get_mut(&id) {
+            st.history.loading = false;
+            reload = std::mem::take(&mut st.history.reload_requested);
+            match res {
+                // A next page computed against the old HEAD; the
+                // pending reload replaces the list anyway.
+                Ok(_) if more && reload => {}
+                Ok(commits) => {
+                    st.history.has_more = commits.len() == COMMIT_BATCH_SIZE;
+                    if more {
+                        st.history.commits.extend(commits);
+                    } else {
+                        st.history.commits = commits;
+                        // Keep the selection if those commits still exist.
+                        let still = st.history.selected_shas.iter().all(|sha| st.history.commits.iter().any(|c| &c.sha == sha));
+                        if st.history.selected_shas.is_empty() || !still {
+                            select_first = st.history.commits.first().map(|c| c.sha.clone());
                         }
-                        Err(e) => log::error!("history: {e}"),
                     }
                 }
-                if let Some(sha) = select_first {
-                    s.select_commits(id, vec![sha]);
-                }
-                if reload {
-                    s.load_history(id, false);
-                }
-            })
-        });
+                Err(e) => log::error!("history: {e}"),
+            }
+        }
+        if let Some(sha) = select_first {
+            self.select_commits(id, vec![sha]);
+        }
+        if reload {
+            self.load_history(id, false);
+        }
     }
 
     /// Select one or more (contiguous) commits; loads their changed files.
@@ -1839,7 +1943,7 @@ impl AppStore {
                 .unwrap_or_else(|| (shas[0].clone(), shas[shas.len() - 1].clone()))
         };
         let multiple = shas.len() > 1;
-        self.run(id, Queue::Read, move || {
+        self.run(id, Queue::History, move || {
             let res = if multiple {
                 gd_git::log::get_commit_range_changed_files(&repo, &oldest, &newest)
             } else {
@@ -1879,7 +1983,7 @@ impl AppStore {
         let shas = st.history.selected_shas.clone();
         st.history.diff_loading = true;
         let key = format!("{}:{}", shas.join(","), path);
-        self.run(id, Queue::Read, move || {
+        self.run(id, Queue::History, move || {
             let res = if shas.len() > 1 {
                 let newest = &shas[0];
                 let oldest = &shas[shas.len() - 1];

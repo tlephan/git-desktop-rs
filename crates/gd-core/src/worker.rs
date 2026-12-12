@@ -22,6 +22,15 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub enum Queue {
     Read,
     Write,
+    /// The history list and the selected commit's files and diff. Read-only
+    /// like `Read`, but on its own thread so opening a repository loads
+    /// history next to the status refresh and the working-tree diff instead
+    /// of after them.
+    History,
+}
+
+impl Queue {
+    pub const ALL: [Queue; 3] = [Queue::Read, Queue::Write, Queue::History];
 }
 
 /// Wrap a job so panics are turned into an error notice instead of killing

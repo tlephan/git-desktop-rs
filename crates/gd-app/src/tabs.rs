@@ -89,7 +89,7 @@ fn tab_row(ui: &mut Ui, store: &AppStore, uis: &mut UiState, p: &Palette) {
             // An operation is running in this repository.
             let t = ui.input(|i| i.time);
             icons::paint_rotated(ui, Icon::Sync, icon_center, 14.0, icon_color, (t.fract() * std::f64::consts::TAU) as f32);
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         } else {
             icons::paint_centered(ui, Icon::Repo, icon_center, 14.0, icon_color);
         }

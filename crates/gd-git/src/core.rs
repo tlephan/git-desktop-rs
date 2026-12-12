@@ -157,12 +157,81 @@ pub fn git_path() -> &'static Path {
     GIT_PATH.get_or_init(|| {
         std::env::var_os("GIT_DESKTOP_GIT")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("git"))
+            .unwrap_or_else(default_git_path)
     })
+}
+
+/// Environment the Git for Windows launcher would have set, when we bypass it
+/// (see [`resolve_git_for_windows`]).
+static GIT_ENV: OnceLock<Vec<(OsString, OsString)>> = OnceLock::new();
+
+#[cfg(not(windows))]
+fn default_git_path() -> PathBuf {
+    PathBuf::from("git")
+}
+
+#[cfg(windows)]
+fn default_git_path() -> PathBuf {
+    match resolve_git_for_windows() {
+        Some((exe, env)) => {
+            let _ = GIT_ENV.set(env);
+            exe
+        }
+        None => PathBuf::from("git"),
+    }
+}
+
+/// `git` on PATH is normally Git for Windows' `cmd\git.exe` (or `bin\git.exe`):
+/// a launcher that sets up the environment and then starts the real
+/// `mingw64\bin\git.exe` as a second process. Every call paid for two process
+/// creations, roughly 10 ms extra on Windows, and a status refresh runs about
+/// ten git commands. Start the real binary directly and set the launcher's
+/// environment ourselves: `<root>\mingw64\bin` and `<root>\usr\bin` (bundled
+/// ssh, sh for hooks) in front of PATH, plus `MSYSTEM`, `PLINK_PROTOCOL` and
+/// `HOME` when unset.
+#[cfg(windows)]
+fn resolve_git_for_windows() -> Option<(PathBuf, Vec<(OsString, OsString)>)> {
+    let path_var = std::env::var_os("PATH")?;
+    let found = std::env::split_paths(&path_var).map(|d| d.join("git.exe")).find(|p| p.is_file())?;
+    let dir = found.parent()?;
+    let dir_name = dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if dir_name != "cmd" && dir_name != "bin" {
+        // Already the real binary (e.g. ...\mingw64\bin) or another git build.
+        return None;
+    }
+    let root = dir.parent()?;
+    let (msystem, mingw) = [("MINGW64", "mingw64"), ("CLANGARM64", "clangarm64"), ("MINGW32", "mingw32")].into_iter().find(|(_, m)| root.join(m).join("bin").join("git.exe").is_file())?;
+    let mingw_bin = root.join(mingw).join("bin");
+    let exe = mingw_bin.join("git.exe");
+    let mut dirs = vec![mingw_bin, root.join("usr").join("bin")];
+    dirs.extend(std::env::split_paths(&path_var));
+    let mut env = vec![(OsString::from("PATH"), std::env::join_paths(dirs).ok()?)];
+    if std::env::var_os("MSYSTEM").is_none() {
+        env.push(("MSYSTEM".into(), msystem.into()));
+    }
+    if std::env::var_os("PLINK_PROTOCOL").is_none() {
+        env.push(("PLINK_PROTOCOL".into(), "ssh".into()));
+    }
+    if std::env::var_os("HOME").is_none() {
+        let home = match (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+            (Some(d), Some(p)) if Path::new(&d).join(&p).is_dir() => Some(Path::new(&d).join(&p).into_os_string()),
+            _ => std::env::var_os("USERPROFILE"),
+        };
+        if let Some(home) = home {
+            env.push(("HOME".into(), home));
+        }
+    }
+    log::info!("Using {} directly instead of the {} launcher", exe.display(), found.display());
+    Some((exe, env))
 }
 
 fn base_command(cwd: &Path) -> Command {
     let mut cmd = Command::new(git_path());
+    if let Some(env) = GIT_ENV.get() {
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+    }
     cmd.current_dir(cwd);
     // Never block waiting for a terminal prompt; there is no terminal.
     cmd.env("GIT_TERMINAL_PROMPT", "0");

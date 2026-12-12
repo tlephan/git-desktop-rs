@@ -62,6 +62,36 @@ pub struct UiState {
     applied_theme: Option<(ApplicationTheme, u32)>,
     fullscreen: bool,
     geometry_checked: bool,
+    /// Boot milestones already logged: first frame, repository ready.
+    boot_logged: (bool, bool),
+}
+
+/// When the process started, for the boot-time log lines.
+static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Record the process start; call first thing in `main`.
+pub fn mark_boot_start() {
+    BOOT_START.get_or_init(std::time::Instant::now);
+}
+
+pub fn boot_ms() -> u128 {
+    BOOT_START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0)
+}
+
+/// Build the store before the window exists, so the last repository starts
+/// loading on the worker threads while eframe creates the window and the
+/// OpenGL context, instead of only after the first frame. The waker repaints
+/// once [`GitDesktopApp::new`] has handed it the egui context; results that
+/// arrive before that wait in the channel for the first frame.
+pub fn early_store() -> (AppStore, Arc<std::sync::OnceLock<egui::Context>>) {
+    let cell: Arc<std::sync::OnceLock<egui::Context>> = Arc::default();
+    let c = cell.clone();
+    let waker: gd_core::worker::Waker = Arc::new(move || {
+        if let Some(ctx) = c.get() {
+            ctx.request_repaint();
+        }
+    });
+    (AppStore::new(waker), cell)
 }
 
 impl UiState {
@@ -94,12 +124,11 @@ pub struct GitDesktopApp {
 }
 
 impl GitDesktopApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, open_path: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut store: AppStore, ctx_cell: Arc<std::sync::OnceLock<egui::Context>>, open_path: Option<PathBuf>) -> Self {
+        let _ = ctx_cell.set(cc.egui_ctx.clone());
+        log::info!("Boot: window created after {} ms", boot_ms());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
-        let ctx = cc.egui_ctx.clone();
-        let waker: gd_core::worker::Waker = Arc::new(move || ctx.request_repaint());
-        let mut store = AppStore::new(waker);
         let mut ui = UiState {
             changes_diff: DiffViewState::new(),
             history_diff: DiffViewState::new(),
@@ -142,6 +171,7 @@ impl eframe::App for GitDesktopApp {
         self.store.process_updates();
         self.store.tick();
         self.repair_window_geometry(ctx);
+        self.log_boot();
 
         let zoom_key = (self.store.preferences.zoom_factor * 100.0).round() as u32;
         if self.ui.applied_theme != Some((self.store.preferences.theme, zoom_key)) {
@@ -206,6 +236,21 @@ impl eframe::App for GitDesktopApp {
 }
 
 impl GitDesktopApp {
+    /// Log how long the first frame and the selected repository took to show.
+    fn log_boot(&mut self) {
+        if !self.ui.boot_logged.0 {
+            self.ui.boot_logged.0 = true;
+            log::info!("Boot: first frame after {} ms", boot_ms());
+        }
+        if !self.ui.boot_logged.1 {
+            let ready = self.store.selected_repository.and_then(|id| self.store.state(id)).is_some_and(|s| s.status_loaded && !s.history.loading && !s.history.commits.is_empty());
+            if ready {
+                self.ui.boot_logged.1 = true;
+                log::info!("Boot: repository ready after {} ms", boot_ms());
+            }
+        }
+    }
+
     /// eframe persists the window geometry even when the app exits while
     /// minimized (Windows reports -32000,-32000 and a zero size), which would
     /// restore an invisible window. Reset such geometry once at startup.

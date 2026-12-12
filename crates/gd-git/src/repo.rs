@@ -118,6 +118,44 @@ pub fn get_repository_type(path: &Path) -> Result<RepositoryType> {
     Ok(RepositoryType::Missing)
 }
 
+/// [`get_repository_type`] and, for a regular repository, [`Repo::open`] in a
+/// single `git rev-parse` (one process start instead of two).
+pub fn open_repository(path: &Path) -> Result<(RepositoryType, Option<Repo>)> {
+    if !path.is_dir() {
+        return Ok((RepositoryType::Missing, None));
+    }
+    let out = git_with(
+        ["rev-parse", "--is-bare-repository", "--absolute-git-dir", "--show-toplevel"],
+        path,
+        "openRepository",
+        GitOptions {
+            success_exit_codes: Some(&[0, 128]),
+            ..Default::default()
+        },
+    )?;
+    let text = out.stdout_str();
+    let lines: Vec<&str> = text.lines().collect();
+    // rev-parse prints as it goes, so a bare repository still reports
+    // "true" before `--show-toplevel` fails.
+    if lines.first().map(|l| l.trim()) == Some("true") {
+        return Ok((RepositoryType::Bare, None));
+    }
+    if out.exit_code == 0 && lines.len() >= 3 {
+        let repo = Repo {
+            workdir: normalize(lines[2]),
+            git_dir: normalize(lines[1]),
+        };
+        let top = std::fs::canonicalize(&repo.workdir).map(strip_verbatim).unwrap_or_else(|_| repo.workdir.clone());
+        return Ok((RepositoryType::Regular { top_level: top }, Some(repo)));
+    }
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"fatal: detected dubious ownership in repository at '(.+)'").unwrap());
+    if let Some(m) = RE.captures(&out.stderr) {
+        return Ok((RepositoryType::Unsafe { path: m[1].to_string() }, None));
+    }
+    Ok((RepositoryType::Missing, None))
+}
+
 /// `std::fs::canonicalize` on Windows produces `\\?\C:\...` paths; strip the
 /// verbatim prefix so paths look normal and work with git.
 pub fn strip_verbatim(p: PathBuf) -> PathBuf {

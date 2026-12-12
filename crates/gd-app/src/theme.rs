@@ -70,13 +70,12 @@ impl Palette {
         accent_hover: hex(0x0860ca),
         selection: hex(0x0969da),
         selection_inactive: hex(0xe6eaef),
-        // A light blue-tinted header in the light theme (GitHub Desktop uses a
-        // dark toolbar); distinct from the white content without being dark.
-        toolbar_bg: hex(0xe3eefb),
-        toolbar_text: hex(0x0f2a4a),
-        toolbar_text_secondary: hex(0x4a6280),
-        toolbar_hover: hex(0xd0e2f7),
-        toolbar_border: hex(0xbfd4ee),
+        // A dark header in the light theme too, like GitHub Desktop's toolbar.
+        toolbar_bg: hex(0x24292e),
+        toolbar_text: hex(0xffffff),
+        toolbar_text_secondary: hex(0xbabbbd),
+        toolbar_hover: hex(0x2f363d),
+        toolbar_border: hex(0x141414),
         diff_add_bg: hex(0xe6ffec),
         diff_add_gutter: hex(0xccffd8),
         diff_add_gutter_selected: hex(0x1f883d),

@@ -272,6 +272,30 @@ pub fn is_lfs_available() -> bool {
 }
 
 /// Whether the repository uses LFS (has LFS filters in .gitattributes).
+/// Whether the directory `rel` (relative to the working directory, `/`
+/// separated) is ignored and holds no tracked files, so nothing that changes
+/// under it can show up in `git status`. Used by the file watcher to skip
+/// build output such as `target/` or `node_modules/`.
+pub fn is_ignored_untracked_dir(workdir: &Path, rel: &str) -> bool {
+    let ignored = git_with(
+        ["check-ignore", "-q", "--", rel],
+        workdir,
+        "checkIgnore",
+        GitOptions {
+            success_exit_codes: Some(&[0, 1, 128]),
+            ..Default::default()
+        },
+    )
+    .map(|o| o.exit_code == 0)
+    .unwrap_or(false);
+    if !ignored {
+        return false;
+    }
+    // A file force-added under an ignored directory is still tracked, and
+    // its changes must still refresh the list.
+    git(["--literal-pathspecs", "ls-files", "-z", "--", rel], workdir, "lsFilesInIgnored").map(|o| o.stdout.is_empty()).unwrap_or(false)
+}
+
 pub fn is_using_lfs(repo: &Repo) -> bool {
     std::fs::read_to_string(repo.workdir.join(".gitattributes"))
         .map(|s| s.contains("filter=lfs"))

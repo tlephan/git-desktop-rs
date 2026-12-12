@@ -22,10 +22,29 @@ const MAX_HIGHLIGHT_LINES: usize = 20_000;
 /// a "large" diff shown anyway) can take seconds, so such diffs stay plain.
 const MAX_HIGHLIGHT_LINE_LEN: usize = 2_000;
 
-pub struct Highlighter {
+/// Syntect's syntax and theme sets take a noticeable time to deserialize, so
+/// they load on a background thread at startup (see [`Highlighter::new`])
+/// instead of delaying the first frame; the first diff waits only if it
+/// arrives before they are ready.
+struct Assets {
     syntaxes: SyntaxSet,
     light: Theme,
     dark: Theme,
+}
+
+static ASSETS: std::sync::OnceLock<Assets> = std::sync::OnceLock::new();
+
+fn assets() -> &'static Assets {
+    ASSETS.get_or_init(|| {
+        let syntaxes = SyntaxSet::load_defaults_newlines();
+        let mut themes = ThemeSet::load_defaults();
+        let light = themes.themes.remove("InspiredGitHub").unwrap_or_default();
+        let dark = themes.themes.remove("base16-ocean.dark").unwrap_or_default();
+        Assets { syntaxes, light, dark }
+    })
+}
+
+pub struct Highlighter {
     /// `None` records that a diff isn't highlighted (plain text, unknown
     /// syntax, too large), so that isn't re-decided every frame.
     cache: HashMap<(String, bool), Option<DiffHighlights>>,
@@ -45,14 +64,10 @@ fn content_hash(path: &str, diff: &TextDiff) -> u64 {
 
 impl Highlighter {
     pub fn new() -> Self {
-        let syntaxes = SyntaxSet::load_defaults_newlines();
-        let mut themes = ThemeSet::load_defaults();
-        let light = themes.themes.remove("InspiredGitHub").unwrap_or_default();
-        let dark = themes.themes.remove("base16-ocean.dark").unwrap_or_default();
+        std::thread::Builder::new().name("syntect-load".into()).spawn(|| {
+            assets();
+        }).ok();
         Self {
-            syntaxes,
-            light,
-            dark,
             cache: HashMap::new(),
             by_content: HashMap::new(),
         }
@@ -83,22 +98,22 @@ impl Highlighter {
         }
         let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
         let file_name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let syntax = self
-            .syntaxes
+        let syntaxes = &assets().syntaxes;
+        let syntax = syntaxes
             .find_syntax_by_extension(ext)
-            .or_else(|| self.syntaxes.find_syntax_by_extension(file_name))
+            .or_else(|| syntaxes.find_syntax_by_extension(file_name))
             .or_else(|| match ext {
-                "ts" | "tsx" | "mjs" | "cjs" | "jsx" => self.syntaxes.find_syntax_by_extension("js"),
-                "toml" | "cfg" | "conf" | "ini" => self.syntaxes.find_syntax_by_extension("ini").or_else(|| self.syntaxes.find_syntax_by_name("YAML")),
-                "kt" | "kts" => self.syntaxes.find_syntax_by_extension("java"),
-                "vue" | "svelte" => self.syntaxes.find_syntax_by_extension("html"),
-                "scss" | "less" => self.syntaxes.find_syntax_by_extension("css"),
+                "ts" | "tsx" | "mjs" | "cjs" | "jsx" => syntaxes.find_syntax_by_extension("js"),
+                "toml" | "cfg" | "conf" | "ini" => syntaxes.find_syntax_by_extension("ini").or_else(|| syntaxes.find_syntax_by_name("YAML")),
+                "kt" | "kts" => syntaxes.find_syntax_by_extension("java"),
+                "vue" | "svelte" => syntaxes.find_syntax_by_extension("html"),
+                "scss" | "less" => syntaxes.find_syntax_by_extension("css"),
                 _ => None,
             })?;
         if syntax.name == "Plain Text" {
             return None;
         }
-        let theme = if dark { &self.dark } else { &self.light };
+        let theme = if dark { &assets().dark } else { &assets().light };
         // Two passes over the diff: one for the old side (context + deleted
         // lines), one for the new side (context + added lines), so each
         // side's lexer state follows a coherent file.
@@ -111,11 +126,11 @@ impl Highlighter {
                 let seg = match line.line_type {
                     DiffLineType::Hunk => None,
                     DiffLineType::Context => {
-                        let _ = old.highlight_line(&content, &self.syntaxes);
-                        new.highlight_line(&content, &self.syntaxes).ok().map(to_segments)
+                        let _ = old.highlight_line(&content, &assets().syntaxes);
+                        new.highlight_line(&content, &assets().syntaxes).ok().map(to_segments)
                     }
-                    DiffLineType::Add => new.highlight_line(&content, &self.syntaxes).ok().map(to_segments),
-                    DiffLineType::Delete => old.highlight_line(&content, &self.syntaxes).ok().map(to_segments),
+                    DiffLineType::Add => new.highlight_line(&content, &assets().syntaxes).ok().map(to_segments),
+                    DiffLineType::Delete => old.highlight_line(&content, &assets().syntaxes).ok().map(to_segments),
                 };
                 out.push(seg);
             }

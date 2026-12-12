@@ -31,6 +31,7 @@ fn run_askpass(prompt: &str) -> ! {
 }
 
 fn main() -> eframe::Result<()> {
+    app::mark_boot_start();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|a| a == "--askpass").unwrap_or(false) {
         run_askpass(args.get(2).map(|s| s.as_str()).unwrap_or(""));
@@ -40,7 +41,7 @@ fn main() -> eframe::Result<()> {
         run_askpass(&args[1]);
     }
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_millis().init();
 
     if let Ok(exe) = std::env::current_exe() {
         gd_git::core::set_askpass_path(Some(exe));
@@ -50,7 +51,11 @@ fn main() -> eframe::Result<()> {
     // Desktop's `github <path>` CLI.
     let open_path = args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from).map(|p| std::fs::canonicalize(&p).map(gd_git::repo::strip_verbatim).unwrap_or(p));
 
+    // Start loading the last repository now; it runs while the window opens.
+    let (store, ctx_cell) = app::early_store();
+    log::debug!("Boot: store created after {} ms", app::boot_ms());
     let icon = app::app_icon();
+    log::debug!("Boot: icon drawn after {} ms", app::boot_ms());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::app_title())
@@ -65,6 +70,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "git-desktop-rs",
         options,
-        Box::new(move |cc| Ok(Box::new(app::GitDesktopApp::new(cc, open_path)))),
+        Box::new(move |cc| Ok(Box::new(app::GitDesktopApp::new(cc, store, ctx_cell, open_path)))),
     )
 }

@@ -3,6 +3,7 @@
 //! we also watch the file system).
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -13,15 +14,31 @@ pub struct RepoWatcher {
     dirty: Arc<AtomicBool>,
 }
 
-fn is_relevant(path: &Path, git_dir: &Path) -> bool {
+/// What a changed path means for `git status`.
+#[derive(Debug, PartialEq, Eq)]
+enum Relevance {
+    /// Cannot change the status (git internals, a lock file).
+    Ignore,
+    /// Inside the working directory: relevant unless it is in an ignored
+    /// directory.
+    WorkingTree(PathBuf),
+    /// Relevant, and the ignore rules may have changed.
+    IgnoreRules,
+    Relevant,
+}
+
+fn classify(path: &Path, workdir: &Path, git_dir: &Path) -> Relevance {
     if let Ok(rel) = path.strip_prefix(git_dir) {
         // Inside .git only HEAD, refs, index (not its lock) and operation
         // state files matter.
         let s = rel.to_string_lossy().replace('\\', "/");
         if s.ends_with(".lock") || s.starts_with("objects") || s.starts_with("logs") {
-            return false;
+            return Relevance::Ignore;
         }
-        return s == "HEAD"
+        if s == "info/exclude" {
+            return Relevance::IgnoreRules;
+        }
+        let relevant = s == "HEAD"
             || s == "index"
             || s.starts_with("refs")
             || s == "MERGE_HEAD"
@@ -29,8 +46,57 @@ fn is_relevant(path: &Path, git_dir: &Path) -> bool {
             || s == "REVERT_HEAD"
             || s.starts_with("rebase-")
             || s == "FETCH_HEAD";
+        return if relevant { Relevance::Relevant } else { Relevance::Ignore };
     }
-    true
+    if path.file_name().is_some_and(|n| n == ".gitignore") {
+        return Relevance::IgnoreRules;
+    }
+    match path.strip_prefix(workdir) {
+        Ok(rel) if !rel.as_os_str().is_empty() => Relevance::WorkingTree(rel.to_path_buf()),
+        _ => Relevance::Relevant,
+    }
+}
+
+/// Remembers which directories git ignores, so changes under build output
+/// (`target/`, `node_modules/`, `bin/`, `obj/`) don't refresh the status.
+/// A cargo or npm build writes thousands of files there; each burst used to
+/// run a full `git status --untracked-files=all` every 1.2 seconds.
+struct IgnoredDirs {
+    workdir: PathBuf,
+    /// Directory (relative, `/` separated) -> ignored with no tracked files.
+    known: HashMap<String, bool>,
+}
+
+impl IgnoredDirs {
+    /// Whether `rel` lies in (or is) an ignored directory. Directories are
+    /// checked from the top down and each is asked about once, so a burst of
+    /// events in `target/` costs one lookup.
+    fn contains(&mut self, rel: &Path, is_dir: bool) -> bool {
+        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let dirs = if is_dir { parts.len() } else { parts.len().saturating_sub(1) };
+        let mut prefix = String::new();
+        for part in parts.iter().take(dirs) {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let ignored = match self.known.get(&prefix) {
+                Some(v) => *v,
+                None => {
+                    if self.known.len() > 4096 {
+                        self.known.clear();
+                    }
+                    let v = gd_git::misc::is_ignored_untracked_dir(&self.workdir, &prefix);
+                    self.known.insert(prefix.clone(), v);
+                    v
+                }
+            };
+            if ignored {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl RepoWatcher {
@@ -40,14 +106,34 @@ impl RepoWatcher {
         let dirty = Arc::new(AtomicBool::new(false));
         let dirty2 = dirty.clone();
         let git_dir = git_dir.to_path_buf();
+        let root = workdir.to_path_buf();
+        let mut ignored = IgnoredDirs { workdir: root.clone(), known: HashMap::new() };
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res {
-                if matches!(event.kind, notify::EventKind::Access(_)) {
-                    return;
+            let Ok(event) = res else { return };
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            let mut relevant = false;
+            for p in &event.paths {
+                match classify(p, &root, &git_dir) {
+                    Relevance::Ignore => {}
+                    Relevance::IgnoreRules => {
+                        ignored.known.clear();
+                        relevant = true;
+                    }
+                    Relevance::Relevant => relevant = true,
+                    // Already marked: a refresh is pending anyway, so don't
+                    // spend git calls on the rest of the burst.
+                    Relevance::WorkingTree(_) if relevant || dirty2.load(Ordering::SeqCst) => relevant = true,
+                    Relevance::WorkingTree(rel) => {
+                        if !ignored.contains(&rel, p.is_dir()) {
+                            relevant = true;
+                        }
+                    }
                 }
-                if event.paths.iter().any(|p| is_relevant(p, &git_dir)) && !dirty2.swap(true, Ordering::SeqCst) {
-                    on_change();
-                }
+            }
+            if relevant && !dirty2.swap(true, Ordering::SeqCst) {
+                on_change();
             }
         })?;
         watcher.watch(workdir, RecursiveMode::Recursive)?;
@@ -67,5 +153,22 @@ impl RepoWatcher {
     /// resetting the flag.
     pub fn is_dirty(&self) -> bool {
         self.dirty.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_paths() {
+        let wd = Path::new("/r");
+        let gd = Path::new("/r/.git");
+        assert_eq!(classify(Path::new("/r/.git/objects/ab/cd"), wd, gd), Relevance::Ignore);
+        assert_eq!(classify(Path::new("/r/.git/index.lock"), wd, gd), Relevance::Ignore);
+        assert_eq!(classify(Path::new("/r/.git/index"), wd, gd), Relevance::Relevant);
+        assert_eq!(classify(Path::new("/r/.git/info/exclude"), wd, gd), Relevance::IgnoreRules);
+        assert_eq!(classify(Path::new("/r/sub/.gitignore"), wd, gd), Relevance::IgnoreRules);
+        assert_eq!(classify(Path::new("/r/src/a.rs"), wd, gd), Relevance::WorkingTree(PathBuf::from("src/a.rs")));
     }
 }

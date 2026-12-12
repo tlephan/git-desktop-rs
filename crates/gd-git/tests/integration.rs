@@ -151,6 +151,49 @@ fn repository_type_and_open() {
     assert!(Repo::open(plain.path()).is_err());
 }
 
+#[test]
+fn open_repository_matches_type_and_open() {
+    let (dir, repo) = setup_repo();
+    std::fs::create_dir_all(dir.path().join("sub/dir")).unwrap();
+    for path in [dir.path().to_path_buf(), dir.path().join("sub/dir")] {
+        match gd_git::repo::open_repository(&path).unwrap() {
+            (RepositoryType::Regular { top_level }, Some(opened)) => {
+                assert!(same_path(&top_level, dir.path()));
+                assert_eq!(opened, Repo::open(&path).unwrap());
+                assert_eq!(opened, repo);
+            }
+            other => panic!("expected regular repo, got {other:?}"),
+        }
+    }
+
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare"]);
+    assert_eq!(gd_git::repo::open_repository(bare.path()).unwrap(), (RepositoryType::Bare, None));
+
+    let plain = tempfile::tempdir().unwrap();
+    assert_eq!(gd_git::repo::open_repository(plain.path()).unwrap(), (RepositoryType::Missing, None));
+    assert_eq!(gd_git::repo::open_repository(&dir.path().join("does-not-exist")).unwrap(), (RepositoryType::Missing, None));
+}
+
+#[test]
+fn ignored_untracked_dirs() {
+    let (dir, repo) = setup_repo();
+    write(dir.path(), ".gitignore", "target/\nbuild/\n");
+    write(dir.path(), "src/main.rs", "fn main() {}\n");
+    write(dir.path(), "target/debug/out.o", "x");
+    write(dir.path(), "build/keep.txt", "tracked");
+    git(dir.path(), &["add", ".gitignore", "src"]);
+    git(dir.path(), &["add", "-f", "build/keep.txt"]);
+    git(dir.path(), &["commit", "-q", "-m", "init"]);
+
+    let wd = &repo.workdir;
+    assert!(misc::is_ignored_untracked_dir(wd, "target"));
+    assert!(misc::is_ignored_untracked_dir(wd, "target/debug"));
+    assert!(!misc::is_ignored_untracked_dir(wd, "src"));
+    // Ignored, but holds a force-added file whose changes must show.
+    assert!(!misc::is_ignored_untracked_dir(wd, "build"));
+}
+
 // ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------

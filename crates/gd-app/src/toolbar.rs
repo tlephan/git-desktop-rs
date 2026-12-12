@@ -65,7 +65,7 @@ fn toolbar_button(ui: &mut Ui, b: ToolbarButton<'_>) -> egui::Response {
         // One turn per second; keep repainting while the operation runs.
         let t = ui.input(|i| i.time);
         icons::paint_rotated(ui, b.icon, icon_center, 16.0, fg, (t.fract() * std::f64::consts::TAU) as f32);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     } else {
         icons::paint_centered(ui, b.icon, icon_center, 16.0, fg);
     }

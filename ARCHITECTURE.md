@@ -50,7 +50,8 @@ flowchart TB
 
     subgraph Workers["Per-repository workers (created on first use)"]
         direction TB
-        R["repo-N-Read<br/>status, diffs, history"]
+        R["repo-N-Read<br/>status, diffs"]
+        H["repo-N-History<br/>history list, commit details"]
         W["repo-N-Write<br/>commit, checkout, fetch, push..."]
     end
 
@@ -60,20 +61,23 @@ flowchart TB
     Git[["git child processes"]]
 
     Store -- "Job" --> R
+    Store -- "Job" --> H
     Store -- "Job" --> W
     Store -- "Job" --> D
     R -- "Update" --> Chan(["updates channel"])
+    H -- "Update" --> Chan
     W -- "Update" --> Chan
     D -- "Update" --> Chan
     Chan -- "process_updates()" --> Store
 
     R --> Git
+    H --> Git
     W --> Git
     D --> Git
     Git -.->|GIT_ASKPASS| Askpass
 
     Watcher -- "dirty flag" --> Store
-    R & W & D & Watcher -.->|"waker: request_repaint()"| App
+    R & H & W & D & Watcher -.->|"waker: request_repaint()"| App
 ```
 
 The types that connect them are in `gd-core/src/worker.rs`:
@@ -84,7 +88,7 @@ pub type Update = Box<dyn FnOnce(&mut AppStore) + Send>; // runs on the UI threa
 pub type Waker  = Arc<dyn Fn() + Send + Sync>;           // wraps ctx.request_repaint()
 ```
 
-- **Two serial queues per repository.** `Queue::Read` handles work that only reads, such as status, diffs and history. `Queue::Write` handles work that changes the repository. Each queue runs one job at a time, in order, so two writes to the same repository can never run at once, and a slow push does not hold up status refreshes.
+- **Three serial queues per repository.** `Queue::Read` handles work that only reads, such as status and diffs. `Queue::History` also only reads: it loads the history list and the selected commit's files and diff, so they load beside a status refresh instead of after it. `Queue::Write` handles work that changes the repository. Each queue runs one job at a time, in order, so two writes to the same repository can never run at once, and a slow push does not hold up status refreshes.
 - **Detached jobs** are for work that belongs to no repository yet, such as cloning, creating a repository, adding folders, or finding git, editors and shells. Each one gets its own short-lived thread.
 - **Panics are contained.** `AppStore::run` wraps every job in `catch_unwind`. If a job panics, the update clears that repository's busy flags and shows an error. Without this, the UI would stay stuck "in progress" for the rest of the session.
 - **Stale results are dropped.** Each repository has a generation number, which goes up when its record starts pointing at a different working directory (after a worktree switch or relocation). An `Update` from an older generation does nothing. Diffs carry their own key for the same reason, and the syntax-highlight cache uses that key.
@@ -99,9 +103,11 @@ Most actions follow the same path. Committing is an example:
 4. The worker sends the `Update` over the channel and calls the waker.
 5. On the next frame, `process_updates` runs the `Update`. It clears the message or shows the error, then calls `full_refresh` and `load_history`, which queue more Read jobs.
 
-`full_refresh` collects status, branches, tip, remotes, tags, the stash entry, worktrees and LFS use in one job. Status refreshes are merged: if one is already running, exactly one more runs after it.
+`full_refresh` collects status, branches, tip, remotes, tags, the stash entry, worktrees and LFS use in one job. Inside that job the git commands run on scoped threads side by side, because each one costs a process start (tens of milliseconds on Windows). The refresh therefore takes as long as its slowest command, not the sum of all of them. Status refreshes are merged: if one is already running, exactly one more runs after it.
 
 ## Frame loop
+
+`main` builds the `AppStore` before eframe creates the window, so the last repository starts loading while the window and OpenGL context are being set up. Syntect's syntax sets load on a background thread.
 
 `GitDesktopApp::ui` runs once per frame, in this order:
 
@@ -113,13 +119,15 @@ Most actions follow the same path. Committing is an example:
 
 ## Repositories and the file watcher
 
-Selecting a repository opens it on the Read queue and opens a tab for it (`AppStore::open_tabs`). Other tabs keep their `RepositoryState` and worker queues, so their operations carry on while hidden; switching back reopens the repository, which refreshes it. Closing an idle tab drops its loaded state. Its load state becomes `Ready`, `Missing`, `Unsafe` (owned by another user) or `Error`. Only the selected repository has a file watcher. The watcher ignores most of `.git` except `HEAD`, `index`, refs and the files that mark a merge, rebase, cherry-pick or revert in progress. A change sets a dirty flag, and `tick` refreshes status at most once every 1.2 seconds.
+Selecting a repository opens it on the Read queue and opens a tab for it (`AppStore::open_tabs`). The open job also gathers the full refresh and the first history page, so at startup this git work overlaps window creation instead of waiting for the first frame. Detecting git's version, editors, shells and the global identity waits until that first load has finished. Other tabs keep their `RepositoryState` and worker queues, so their operations carry on while hidden. Switching back to a loaded tab only runs `full_refresh`. That refresh still notices a deleted repository or a moved HEAD. Closing an idle tab drops its loaded state. Its load state becomes `Ready`, `Missing`, `Unsafe` (owned by another user) or `Error`. Only the selected repository has a file watcher. The watcher ignores most of `.git` except `HEAD`, `index`, refs and the files that mark a merge, rebase, cherry-pick or revert in progress. Changes under a directory that git ignores and that holds no tracked files, such as `target/` or `node_modules/`, are skipped. Each directory is checked once with `git check-ignore`, and the cache is cleared when a `.gitignore` or `.git/info/exclude` changes. Any other change sets a dirty flag, and `tick` refreshes status at most once every 1.2 seconds.
 
 ## Credentials
 
 The password is never put in git's environment or command line. The app sets `GIT_ASKPASS` to its own executable. Each git process gets only a loopback port and a one-time token. The helper process sends the token and git's prompt to the app's askpass server and prints the answer. The token is revoked when git exits.
 
 Credentials are kept in memory only, keyed by origin (`scheme://host[:port]`). The server answers only prompts for that exact origin, so a second remote, a submodule or a redirect gets an empty answer. When git reports an authentication failure, the store shows the Auth dialog and then runs the fetch, pull, push or clone again.
+
+On Windows, when `git` on PATH is Git for Windows' `cmd\git.exe` launcher, the app runs the real `mingw64\bin\git.exe` directly. It sets the environment the launcher would have set: `mingw64\bin` and `usr\bin` in front of PATH, plus `MSYSTEM`, `PLINK_PROTOCOL` and `HOME` when unset. This saves a second process start on every call. Set `GIT_DESKTOP_GIT` to choose the executable yourself.
 
 Every git process also gets `GIT_TERMINAL_PROMPT=0`, so git never waits for a terminal, and `LANGUAGE=en_US:en`, so its error messages match the English patterns in `gd-git/src/error.rs`.
 

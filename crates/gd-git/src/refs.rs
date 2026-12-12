@@ -18,7 +18,21 @@ use std::sync::LazyLock;
 
 /// List local and remote branches (or refs under the given prefixes).
 pub fn get_branches(repo: &Repo, prefixes: &[&str]) -> Result<Vec<Branch>> {
-    let parser = ForEachRefParser::new(&["%(refname)", "%(refname:short)", "%(upstream:short)", "%(objectname)", "%(symref)"]);
+    Ok(get_branches_and_symrefs(repo, prefixes)?.0)
+}
+
+/// Symbolic refs as (ref, target) pairs.
+pub type SymRefs = Vec<(String, String)>;
+
+/// [`get_branches`] plus the symbolic refs it skips, as (ref, target) pairs,
+/// e.g. `("refs/remotes/origin/HEAD", "refs/remotes/origin/main")`. The
+/// remote HEAD gives the default branch without another git call.
+pub fn get_branches_and_symrefs(repo: &Repo, prefixes: &[&str]) -> Result<(Vec<Branch>, SymRefs)> {
+    // `lstrip=2` rather than `short`: `refname:short` looks every name up
+    // against all ref namespaces to keep it unambiguous, which made this
+    // command 4x slower on Windows (500 ms for 600 refs). Stripping
+    // `refs/heads/` or `refs/remotes/` gives the same names.
+    let parser = ForEachRefParser::new(&["%(refname)", "%(refname:lstrip=2)", "%(upstream:lstrip=2)", "%(objectname)", "%(symref)"]);
     let prefixes: Vec<&str> = if prefixes.is_empty() {
         vec!["refs/heads", "refs/remotes"]
     } else {
@@ -37,12 +51,14 @@ pub fn get_branches(repo: &Repo, prefixes: &[&str]) -> Result<Vec<Branch>> {
         },
     )?;
     if out.git_error == Some(GitError::NotAGitRepository) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut branches = Vec::new();
+    let mut symrefs = Vec::new();
     for rec in parser.parse(&out.stdout_str()) {
         let (full, short, upstream, sha, symref) = (&rec[0], &rec[1], &rec[2], &rec[3], &rec[4]);
         if !symref.is_empty() {
+            symrefs.push((full.clone(), symref.clone()));
             continue;
         }
         let branch_type = if full.starts_with("refs/heads") {
@@ -57,7 +73,7 @@ pub fn get_branches(repo: &Repo, prefixes: &[&str]) -> Result<Vec<Branch>> {
         };
         branches.push(Branch::new(short.clone(), upstream, sha.clone(), branch_type, full.clone()));
     }
-    Ok(branches)
+    Ok((branches, symrefs))
 }
 
 /// Local branches whose tip differs from their upstream's tip.
@@ -230,6 +246,19 @@ pub fn checkout_paths(repo: &Repo, paths: &[String]) -> Result<()> {
 
 /// Determine HEAD: the current branch, detached SHA or unborn ref.
 pub fn get_tip(repo: &Repo, branches: &[Branch]) -> Result<Tip> {
+    Ok(tip_from_head(read_head(repo)?, branches))
+}
+
+/// What HEAD points at, read without the branch list so it can run alongside
+/// `for-each-ref`; [`tip_from_head`] combines the two.
+#[derive(Debug, Clone)]
+pub struct HeadState {
+    /// `refs/heads/<name>` when HEAD is a symbolic ref.
+    head_ref: Option<String>,
+    sha: Option<String>,
+}
+
+pub fn read_head(repo: &Repo) -> Result<HeadState> {
     let out = git_with(
         ["symbolic-ref", "-q", "HEAD"],
         &repo.workdir,
@@ -241,11 +270,19 @@ pub fn get_tip(repo: &Repo, branches: &[Branch]) -> Result<Tip> {
     )?;
     let head_ref = out.stdout_str().trim().to_string();
     let sha = crate::repo::rev_parse(repo, "HEAD")?;
-    if out.exit_code == 0 && !head_ref.is_empty() {
+    Ok(HeadState {
+        head_ref: (out.exit_code == 0 && !head_ref.is_empty()).then_some(head_ref),
+        sha,
+    })
+}
+
+pub fn tip_from_head(head: HeadState, branches: &[Branch]) -> Tip {
+    let HeadState { head_ref, sha } = head;
+    if let Some(head_ref) = head_ref {
         match sha {
-            None => Ok(Tip::Unborn {
+            None => Tip::Unborn {
                 ref_name: head_ref.trim_start_matches("refs/heads/").to_string(),
-            }),
+            },
             Some(sha) => {
                 let branch = branches
                     .iter()
@@ -260,13 +297,13 @@ pub fn get_tip(repo: &Repo, branches: &[Branch]) -> Result<Tip> {
                             head_ref.clone(),
                         )
                     });
-                Ok(Tip::Valid { branch })
+                Tip::Valid { branch }
             }
         }
     } else {
         match sha {
-            Some(s) => Ok(Tip::Detached { current_sha: s }),
-            None => Ok(Tip::Unknown),
+            Some(s) => Tip::Detached { current_sha: s },
+            None => Tip::Unknown,
         }
     }
 }
@@ -425,14 +462,20 @@ pub fn find_default_branch(repo: &Repo, branches: &[Branch], remote: Option<&str
         },
     )
     .ok()?;
-    let name = if out.exit_code == 0 {
-        let r = out.stdout_str();
-        r.trim().trim_start_matches(&format!("refs/remotes/{remote}/")).to_string()
-    } else {
-        crate::config::get_config_value(repo, "init.defaultBranch", false)
+    let target = (out.exit_code == 0).then(|| out.stdout_str().trim().to_string());
+    find_default_branch_from(repo, branches, Some(remote), target.as_deref())
+}
+
+/// [`find_default_branch`] with the remote HEAD's target already known (from
+/// [`get_branches_and_symrefs`]); `None` when the remote has no HEAD.
+pub fn find_default_branch_from(repo: &Repo, branches: &[Branch], remote: Option<&str>, remote_head_target: Option<&str>) -> Option<Branch> {
+    let remote = remote.unwrap_or("origin");
+    let name = match remote_head_target {
+        Some(t) => t.trim_start_matches(&format!("refs/remotes/{remote}/")).to_string(),
+        None => crate::config::get_config_value(repo, "init.defaultBranch", false)
             .ok()
             .flatten()
-            .unwrap_or_else(|| "main".into())
+            .unwrap_or_else(|| "main".into()),
     };
     branches
         .iter()
@@ -460,7 +503,8 @@ pub fn set_upstream(repo: &Repo, branch: &str, upstream: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn get_all_tags(repo: &Repo) -> Result<Vec<Tag>> {
-    let parser = ForEachRefParser::new(&["%(refname:short)", "%(objectname)", "%(*objectname)"]);
+    // `lstrip=2`, not `short`: see `get_branches_and_symrefs`.
+    let parser = ForEachRefParser::new(&["%(refname:lstrip=2)", "%(objectname)", "%(*objectname)"]);
     let mut args: Vec<String> = vec!["for-each-ref".into()];
     args.extend(parser.format_args.iter().cloned());
     args.push("refs/tags".into());
