@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "gd-app"
-version = "0.3.0"
+version = "0.4.0-beta"
 dependencies = [
  "chrono",
  "eframe",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "gd-core"
-version = "0.3.0"
+version = "0.4.0-beta"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "gd-git"
-version = "0.3.0"
+version = "0.4.0-beta"
 dependencies = [
  "dirs",
  "gd-models",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "gd-models"
-version = "0.3.0"
+version = "0.4.0-beta"
 dependencies = [
  "chrono",
  "regex",
