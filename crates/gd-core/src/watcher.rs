@@ -102,40 +102,54 @@ impl IgnoredDirs {
 impl RepoWatcher {
     /// Start watching. `on_change` is called (from a background thread) the
     /// first time something changes after the last `take_dirty`.
+    ///
+    /// notify's callback only forwards the changed paths: deciding whether
+    /// they matter can run git (`check-ignore`), and on Windows a git call
+    /// made inside the callback never returns, which stopped the watcher
+    /// after the first change in a subfolder. The paths are classified on a
+    /// thread of our own, which ends when the watcher is dropped.
     pub fn new(workdir: &Path, git_dir: &Path, on_change: Arc<dyn Fn() + Send + Sync>) -> notify::Result<Self> {
         let dirty = Arc::new(AtomicBool::new(false));
         let dirty2 = dirty.clone();
         let git_dir = git_dir.to_path_buf();
         let root = workdir.to_path_buf();
-        let mut ignored = IgnoredDirs { workdir: root.clone(), known: HashMap::new() };
+        let (tx, rx) = crossbeam_channel::unbounded::<Vec<PathBuf>>();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            let mut relevant = false;
-            for p in &event.paths {
-                match classify(p, &root, &git_dir) {
-                    Relevance::Ignore => {}
-                    Relevance::IgnoreRules => {
-                        ignored.known.clear();
-                        relevant = true;
-                    }
-                    Relevance::Relevant => relevant = true,
-                    // Already marked: a refresh is pending anyway, so don't
-                    // spend git calls on the rest of the burst.
-                    Relevance::WorkingTree(_) if relevant || dirty2.load(Ordering::SeqCst) => relevant = true,
-                    Relevance::WorkingTree(rel) => {
-                        if !ignored.contains(&rel, p.is_dir()) {
-                            relevant = true;
-                        }
-                    }
-                }
-            }
-            if relevant && !dirty2.swap(true, Ordering::SeqCst) {
-                on_change();
+            if !matches!(event.kind, notify::EventKind::Access(_)) {
+                let _ = tx.send(event.paths);
             }
         })?;
+        std::thread::Builder::new()
+            .name("repo-watcher".into())
+            .spawn(move || {
+                let mut ignored = IgnoredDirs { workdir: root.clone(), known: HashMap::new() };
+                for paths in rx {
+                    let mut relevant = false;
+                    for p in &paths {
+                        match classify(p, &root, &git_dir) {
+                            Relevance::Ignore => {}
+                            Relevance::IgnoreRules => {
+                                ignored.known.clear();
+                                relevant = true;
+                            }
+                            Relevance::Relevant => relevant = true,
+                            // Already marked: a refresh is pending anyway, so don't
+                            // spend git calls on the rest of the burst.
+                            Relevance::WorkingTree(_) if relevant || dirty2.load(Ordering::SeqCst) => relevant = true,
+                            Relevance::WorkingTree(rel) => {
+                                if !ignored.contains(&rel, p.is_dir()) {
+                                    relevant = true;
+                                }
+                            }
+                        }
+                    }
+                    if relevant && !dirty2.swap(true, Ordering::SeqCst) {
+                        on_change();
+                    }
+                }
+            })
+            .map_err(notify::Error::io)?;
         watcher.watch(workdir, RecursiveMode::Recursive)?;
         Ok(Self {
             _watcher: watcher,
