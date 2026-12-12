@@ -161,8 +161,25 @@ pub fn app_title() -> String {
 /// The window and taskbar icon, drawn at 256 px (eframe scales it down per
 /// DPI). The same drawing is embedded in the Windows .exe by `build.rs`.
 pub fn app_icon() -> egui::IconData {
+    icon_data(crate::app_icon::Style::Rust)
+}
+
+fn icon_data(style: crate::app_icon::Style) -> egui::IconData {
     const SIZE: u32 = 256;
-    egui::IconData { rgba: crate::app_icon::render(SIZE), width: SIZE, height: SIZE }
+    egui::IconData { rgba: crate::app_icon::render_style(SIZE, style), width: SIZE, height: SIZE }
+}
+
+/// Shows the dark icon in the title bar and taskbar while the app is in its
+/// dark theme (including System when the OS is dark), and the rust-orange one
+/// otherwise. The window starts with the orange icon from `app_icon`.
+fn sync_window_icon(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOWING_DARK: AtomicBool = AtomicBool::new(false);
+    let dark = ctx.theme() == egui::Theme::Dark;
+    if SHOWING_DARK.swap(dark, Ordering::Relaxed) != dark {
+        let style = if dark { crate::app_icon::Style::Dark } else { crate::app_icon::Style::Rust };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon_data(style)))));
+    }
 }
 
 impl eframe::App for GitDesktopApp {
@@ -178,6 +195,7 @@ impl eframe::App for GitDesktopApp {
             theme::apply(ctx, self.store.preferences.theme, self.store.preferences.zoom_factor);
             self.ui.applied_theme = Some((self.store.preferences.theme, zoom_key));
         }
+        sync_window_icon(ctx);
 
         self.drain_notices();
         self.handle_dropped_files(ctx);
