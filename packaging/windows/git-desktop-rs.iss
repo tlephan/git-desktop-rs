@@ -6,7 +6,7 @@
 ;
 ; Build (from the repository root, after `cargo build -p gd-app --release`):
 ;
-;   iscc /DAppVersion=0.3.0-beta /DExePath=target\release\git-desktop-rs.exe ^
+;   iscc /DAppVersion=0.3.0 /DExePath=target\release\git-desktop-rs.exe ^
 ;        /DIconPath=<path to app.ico> /DOutDir=dist packaging\windows\git-desktop-rs.iss
 ;
 ; IconPath is the .ico that crates/gd-app/build.rs writes into its OUT_DIR
