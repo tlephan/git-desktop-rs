@@ -253,7 +253,15 @@ Open **File > Options…** (Ctrl+,). Click **Save** to apply your changes.
 | **Git** | Your name, email and the default branch name for new repositories (all stored in `~/.gitconfig`). Whether to add a `Signed-off-by` trailer to commits. |
 | **Appearance** | Light, Dark or System theme; unified or split diff; diff font size and tab size; syntax highlighting; zoom; always show the worktree dropdown. |
 | **Prompts** | Which actions ask for confirmation first (removing repositories, discarding, force pushing and more). What to do with changes when you switch branches. |
-| **Advanced** | Background fetch interval (0 turns it off); the commit summary length warning; hiding whitespace in diffs; grouping repositories by remote. |
+| **Advanced** | Background fetch interval (0 turns it off); the commit summary length warning; hiding whitespace in diffs; grouping repositories by remote; checking for updates. |
+
+**Updates.** Automatic update checks are off until you tick **Check for updates automatically**.
+When on, the app checks at launch and once a day by downloading a small file that describes the
+latest release from github.com; nothing about you or your repositories is sent. When a newer
+version exists, a bar under the tabs links to its release page, where you download the installer.
+**Skip this version** hides the bar until the next release. You can also check by hand with
+**Help > Check for updates** or from **About**. The check uses the system `curl`, so it follows
+your proxy settings (`HTTPS_PROXY`).
 
 Settings that belong to one repository, such as its remote URL, `.gitignore` and a local
 name and email, are in **Repository > Repository settings…**.

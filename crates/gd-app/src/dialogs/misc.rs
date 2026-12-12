@@ -8,7 +8,7 @@ use crate::app::UiState;
 use crate::theme::Palette;
 use crate::widgets;
 use egui::Ui;
-use gd_core::{AppStore, RetryAction};
+use gd_core::{AppStore, RetryAction, UpdateStatus};
 use gd_models::*;
 
 pub fn error(ctx: &egui::Context, title: &str, message: &str) -> bool {
@@ -43,14 +43,49 @@ pub fn about(ctx: &egui::Context, store: &mut AppStore) -> bool {
             ui.label(egui::RichText::new(format!("Data folder: {}", store.data_dir().display())).small().color(p.text_secondary));
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Based on GitHub Desktop (MIT License). Licensed under the MIT License.").small());
+            ui.add_space(8.0);
+            update_status(ui, store, &p);
         });
+        if let UpdateStatus::Available(info) = &store.update_status {
+            if !info.notes.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Release notes").strong());
+                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(info.notes.as_str()).selectable(true).wrap());
+                });
+            }
+        }
         footer(ui, |ui| {
             if ui.button("Close").clicked() {
                 keep = false;
             }
+            if let UpdateStatus::Available(info) = &store.update_status {
+                let url = info.url.clone();
+                if widgets::primary_button(ui, "View release", true).clicked() {
+                    store.open_url(url);
+                }
+            } else if ui.add_enabled(store.update_status != UpdateStatus::Checking, egui::Button::new("Check for updates")).clicked() {
+                store.check_for_updates(true);
+            }
         });
     });
     keep && open
+}
+
+/// One line on where the update check stands. Port of the update section of `about/about.tsx`.
+fn update_status(ui: &mut Ui, store: &AppStore, p: &Palette) {
+    let (text, color) = match &store.update_status {
+        UpdateStatus::NotChecked if store.preferences.check_for_updates => ("Updates are checked automatically.".to_string(), p.text_secondary),
+        UpdateStatus::NotChecked => ("Automatic update checks are off (Options, Advanced).".to_string(), p.text_secondary),
+        UpdateStatus::Checking => ("Checking for updates...".to_string(), p.text_secondary),
+        UpdateStatus::UpToDate => ("You have the latest version.".to_string(), p.success),
+        UpdateStatus::Available(info) => (format!("Version {} is available.", info.version), p.accent),
+        UpdateStatus::Failed(_) => ("The last update check failed.".to_string(), p.error),
+    };
+    let resp = ui.label(egui::RichText::new(text).color(color));
+    if let UpdateStatus::Failed(e) = &store.update_status {
+        resp.on_hover_text(e);
+    }
 }
 
 /// Port of `welcome/configure-git.tsx` (the account sign-in steps are out of scope).
@@ -221,6 +256,17 @@ pub fn preferences(ctx: &egui::Context, store: &mut AppStore, d: &mut Preference
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut d.prefs.repository_list_grouping, RepositoryListGrouping::ByRemoteHost, "By remote");
                             ui.radio_value(&mut d.prefs.repository_list_grouping, RepositoryListGrouping::None, "None");
+                        });
+                        ui.add_space(8.0);
+                        ui.label("Updates");
+                        ui.checkbox(&mut d.prefs.check_for_updates, "Check for updates automatically");
+                        let p = Palette::current(ui.ctx());
+                        ui.label(egui::RichText::new("At launch and once a day, the app downloads a small file describing the latest release from github.com. Nothing about you or your repositories is sent.").small().color(p.text_secondary));
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(store.update_status != UpdateStatus::Checking, egui::Button::new("Check now")).clicked() {
+                                store.check_for_updates(true);
+                            }
+                            update_status(ui, store, &p);
                         });
                     }
                 }

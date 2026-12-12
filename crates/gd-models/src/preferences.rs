@@ -92,6 +92,14 @@ pub struct Preferences {
     /// worktree (otherwise it only appears once there are linked worktrees).
     pub always_show_worktree_list: bool,
 
+    // --- Updates
+    /// Check github.com for a newer release at launch and once a day. Off
+    /// until the user turns it on: the app makes no network request of its
+    /// own unless asked to.
+    pub check_for_updates: bool,
+    /// A release the user chose to skip: its update banner isn't shown again.
+    pub skipped_update_version: Option<String>,
+
     // --- Layout
     pub sidebar_width: f32,
     pub commit_summary_width: f32,
@@ -128,6 +136,8 @@ impl Default for Preferences {
             custom_shell_command: None,
             repository_list_grouping: RepositoryListGrouping::ByRemoteHost,
             always_show_worktree_list: false,
+            check_for_updates: false,
+            skipped_update_version: None,
             sidebar_width: 280.0,
             commit_summary_width: 280.0,
         }
