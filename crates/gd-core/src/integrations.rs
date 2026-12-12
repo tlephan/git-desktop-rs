@@ -477,6 +477,15 @@ pub fn open_with_default_app(path: &Path) -> std::io::Result<()> {
     open::that(path)
 }
 
+/// Where to download git for this platform, shown when git is not found.
+pub const GIT_DOWNLOAD_URL: &str = if cfg!(windows) {
+    "https://git-scm.com/downloads/win"
+} else if cfg!(target_os = "macos") {
+    "https://git-scm.com/downloads/mac"
+} else {
+    "https://git-scm.com/downloads/linux"
+};
+
 /// Open a URL in the default browser (only http/https are allowed).
 pub fn open_url(url: &str) -> std::io::Result<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
