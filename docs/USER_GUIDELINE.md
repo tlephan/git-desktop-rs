@@ -290,5 +290,5 @@ On macOS, use Cmd where this table says Ctrl.
 | The file list doesn't update | The app watches the folder for changes. Switching tabs or pressing Fetch also refreshes it. |
 | You want to reset the app or back up its settings | **Help > Show app data folder** opens the folder where repositories and preferences are stored: `%APPDATA%\git-desktop-rs` on Windows, `~/.config/git-desktop-rs` on Linux, `~/Library/Application Support/git-desktop-rs` on macOS. Close the app before you edit or delete files there. |
 
-To check your version, see the window title (for example "Git Desktop RS v0.1.0") or open
+To check your version, see the window title (for example "Git Desktop RS v0.3.2") or open
 **Help > About**.
