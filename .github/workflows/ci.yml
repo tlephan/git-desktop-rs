@@ -64,6 +64,35 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked --config "profile.dev.package.'*'.opt-level=0"
 
+  test-macos:
+    name: Test (macOS)
+    runs-on: macos-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      # Same flags as the Linux job, for the same reason.
+      - name: Build
+        run: cargo build --workspace --all-targets --locked --config "profile.dev.package.'*'.opt-level=0"
+
+      - name: Test
+        run: cargo test --workspace --locked --config "profile.dev.package.'*'.opt-level=0"
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

@@ -23,7 +23,7 @@ memory only.
 - **Tabs:** keep several repositories open and switch between them while fetches, pushes and
   other operations keep running in the background. Pin the ones you always keep open.
 - **Changes:** partial commits by file, hunk or line; unified and split diffs; discard to the
-  Recycle Bin; co-authors, amend, sign-off, undo last commit; stash.
+  Recycle Bin or Trash; co-authors, amend, sign-off, undo last commit; stash.
 - **History:** commit list with search, compare to branch, and revert, reset, cherry-pick,
   squash, reorder and tag from the context menu.
 - **Branches and worktrees:** create, rename, delete, switch, merge, squash-merge, rebase;
@@ -34,6 +34,21 @@ memory only.
 - **Integrations:** external editors, shells and custom commands; reveal in file manager.
 - **Interface:** light, dark and system themes, zoom, SVG icons, AccessKit screen reader
   support, and a file watcher that keeps status current.
+
+## Install
+
+Download the file for your system from the
+[latest release](https://github.com/tlephan/git-desktop-rs/releases/latest):
+
+- **Windows:** run `git-desktop-rs-<version>-setup.exe`.
+- **macOS 11 or newer** (Apple silicon and Intel): open
+  `git-desktop-rs-<version>-macos-universal.dmg` and drag **Git Desktop RS** onto
+  **Applications**. The app is not notarized by Apple, so macOS blocks the first launch: try to
+  open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+- **Linux:** unpack `git-desktop-rs-<version>-x86_64-unknown-linux-gnu.tar.gz` and run
+  `git-desktop-rs`.
+
+You also need Git; see [Requirements](#requirements).
 
 ## Workspace layout
 
@@ -97,6 +112,21 @@ users. It adds a Start Menu entry, an optional desktop shortcut and an uninstall
 To build the installer locally, run `iscc` after a release build (the script's header
 lists the arguments).
 
+**macOS:** building needs the Xcode Command Line Tools (`xcode-select --install`), which also
+include git. Releases ship a disk image with one app for Apple silicon and Intel. To build it
+locally:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+packaging/macos/build-dmg.sh    # writes dist/git-desktop-rs-<version>-macos-universal.dmg
+```
+
+An app started from Finder or the Dock doesn't get the `PATH` from your shell profile. The app
+adds the Homebrew and MacPorts folders and those in `/etc/paths` and `/etc/paths.d` itself. If a
+git hook needs a tool from somewhere else, such as a Node version installed with nvm, start the
+app from a terminal:
+`"/Applications/Git Desktop RS.app/Contents/MacOS/git-desktop-rs"`.
+
 **Linux:** eframe needs the usual X11/Wayland development packages (for example
 `libxkbcommon-dev`). File dialogs go through the XDG desktop portal, so a portal
 implementation (`xdg-desktop-portal-gtk`, `-kde` or `-gnome`) must be running.
@@ -110,6 +140,8 @@ directory (`%APPDATA%\git-desktop-rs`, `~/.config/git-desktop-rs`,
 `<data dir>/gitignore/`.
 
 ## Keyboard shortcuts
+
+On macOS, use Cmd where this table says Ctrl, except for Open in terminal (Ctrl+`).
 
 | Action | Shortcut |
 |---|---|

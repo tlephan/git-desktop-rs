@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Never change CFBundleIdentifier: macOS ties permissions and settings to it. -->
+	<key>CFBundleIdentifier</key>
+	<string>io.github.tlephan.git-desktop-rs</string>
+	<key>CFBundleName</key>
+	<string>Git Desktop RS</string>
+	<key>CFBundleDisplayName</key>
+	<string>Git Desktop RS</string>
+	<key>CFBundleExecutable</key>
+	<string>git-desktop-rs</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<!-- build-dmg.sh fills in the versions. -->
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@MIN_MACOS@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Git Desktop RS contributors. MIT License.</string>
+	<!-- Shown when macOS asks to let the app (and the git it runs) read these folders. -->
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Git Desktop RS needs access to open repositories on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Git Desktop RS needs access to open repositories in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Git Desktop RS needs access to open repositories in your Downloads folder.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Git Desktop RS needs access to open repositories on network drives.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Git Desktop RS needs access to open repositories on external drives.</string>
+</dict>
+</plist>
