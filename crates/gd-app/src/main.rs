@@ -41,6 +41,9 @@ fn main() -> eframe::Result<()> {
         run_askpass(&args[1]);
     }
 
+    #[cfg(target_os = "macos")]
+    gd_core::integrations::use_terminal_path();
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_millis().init();
 
     if let Ok(exe) = std::env::current_exe() {

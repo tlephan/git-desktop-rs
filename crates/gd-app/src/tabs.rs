@@ -111,7 +111,7 @@ fn tab_row(ui: &mut Ui, store: &AppStore, uis: &mut UiState, p: &Palette) {
         let tip = if changes > 0 { format!("{tip}\n{changes} changed file{}", if changes == 1 { "" } else { "s" }) } else { tip };
         let path = repo.path.clone();
         let has_others = store.open_tabs.iter().any(|t| *t != id && !store.is_tab_pinned(*t));
-        let close = close.on_hover_text(if pinned { "Unpin tab" } else { "Close tab (Ctrl+W)" });
+        let close = close.on_hover_text(if pinned { "Unpin tab".to_string() } else { format!("Close tab ({})", widgets::shortcut_label("Ctrl+W")) });
 
         if pinned && close.clicked() {
             uis.defer(move |s, _| s.unpin_tab(id));
@@ -184,7 +184,7 @@ fn tab_row(ui: &mut Ui, store: &AppStore, uis: &mut UiState, p: &Palette) {
         ui.painter().rect_filled(rect.shrink(4.0), 4.0, p.hover);
     }
     icons::paint_centered(ui, Icon::Plus, rect.center(), 14.0, if resp.hovered() { p.text } else { p.text_secondary });
-    if resp.on_hover_text("Open a repository in a new tab (Ctrl+T)").clicked() {
+    if resp.on_hover_text(format!("Open a repository in a new tab ({})", widgets::shortcut_label("Ctrl+T"))).clicked() {
         uis.defer(|_, u| {
             if u.foldout != Some(Foldout::Repositories) {
                 u.toggle_foldout(Foldout::Repositories);

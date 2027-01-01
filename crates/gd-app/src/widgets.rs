@@ -456,6 +456,30 @@ pub fn short_path(path: &str, max_chars: usize) -> String {
     s
 }
 
+/// A shortcut as this platform names its keys. The source writes shortcuts
+/// with the Windows and Linux names (`Ctrl+Shift+N`).
+pub fn shortcut_label(shortcut: &str) -> String {
+    if cfg!(target_os = "macos") {
+        mac_shortcut(shortcut)
+    } else {
+        shortcut.to_string()
+    }
+}
+
+/// egui's `COMMAND` modifier is Ctrl on Windows and Linux and Cmd on macOS.
+/// The shortcuts that use Ctrl everywhere keep it (see `handle_shortcuts`),
+/// and so does one that already names Cmd.
+fn mac_shortcut(shortcut: &str) -> String {
+    let ctrl_everywhere = shortcut.ends_with("+Tab") || shortcut.ends_with("+`") || shortcut.contains("Cmd");
+    let key = |k| match k {
+        "Ctrl" if !ctrl_everywhere => "Cmd",
+        "Alt" => "Option",
+        "Backspace" => "Delete",
+        k => k,
+    };
+    shortcut.split('+').map(key).collect::<Vec<_>>().join("+")
+}
+
 fn is_shortcut(text: &str) -> bool {
     !text.contains(' ') && text.contains('+') && text.split('+').all(|k| !k.is_empty())
 }
@@ -464,7 +488,7 @@ fn is_shortcut(text: &str) -> bool {
 pub fn kbd(ui: &mut Ui, shortcut: &str) {
     let p = Palette::current(ui.ctx());
     ui.spacing_mut().item_spacing.x = 3.0;
-    for (i, key) in shortcut.split('+').enumerate() {
+    for (i, key) in shortcut_label(shortcut).split('+').enumerate() {
         if i > 0 {
             ui.label(egui::RichText::new("+").size(11.0).color(p.text_placeholder));
         }
@@ -481,6 +505,18 @@ pub fn kbd(ui: &mut Ui, shortcut: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_mac_keys() {
+        assert_eq!(super::mac_shortcut("Ctrl+Shift+N"), "Cmd+Shift+N");
+        assert_eq!(super::mac_shortcut("Ctrl+Alt+W"), "Cmd+Option+W");
+        assert_eq!(super::mac_shortcut("Ctrl+Shift+Backspace"), "Cmd+Shift+Delete");
+        assert_eq!(super::mac_shortcut("Ctrl+-"), "Cmd+-");
+        assert_eq!(super::mac_shortcut("Ctrl+Shift+Tab"), "Ctrl+Shift+Tab");
+        assert_eq!(super::mac_shortcut("Ctrl+`"), "Ctrl+`");
+        assert_eq!(super::mac_shortcut("Ctrl+Cmd+F"), "Ctrl+Cmd+F");
+        assert_eq!(super::mac_shortcut(""), "");
+    }
+
     #[test]
     fn loading_state_is_centered_in_its_area() {
         let ctx = egui::Context::default();

@@ -129,6 +129,8 @@ Credentials are kept in memory only, keyed by origin (`scheme://host[:port]`). T
 
 On Windows, when `git` on PATH is Git for Windows' `cmd\git.exe` launcher, the app runs the real `mingw64\bin\git.exe` directly. It sets the environment the launcher would have set: `mingw64\bin` and `usr\bin` in front of PATH, plus `MSYSTEM`, `PLINK_PROTOCOL` and `HOME` when unset. This saves a second process start on every call. Set `GIT_DESKTOP_GIT` to choose the executable yourself.
 
+On macOS, an app started from Finder gets only the system folders in `PATH`. `main` calls `integrations::use_terminal_path` before anything else, which puts the Homebrew and MacPorts folders and those listed in `/etc/paths` and `/etc/paths.d` in `PATH`. A `PATH` that came from a terminal is left alone.
+
 Every git process also gets `GIT_TERMINAL_PROMPT=0`, so git never waits for a terminal, and `LANGUAGE=en_US:en`, so its error messages match the English patterns in `gd-git/src/error.rs`.
 
 ## Persistence
