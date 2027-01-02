@@ -1,9 +1,9 @@
 name: Build
 
-# Release builds: a Windows installer (Inno Setup, packaging/windows), a macOS
-# disk image (packaging/macos) and a Linux archive. Run it by hand from the
-# Actions tab, or push a `v*` tag (e.g. `git tag v0.1.0 && git push origin
-# v0.1.0`) to also publish a GitHub Release with all of them attached.
+# Release builds: a Windows installer (Inno Setup, packaging/windows) and a
+# Linux archive. Run it by hand from the Actions tab, or push a `v*` tag (e.g.
+# `git tag v0.1.0 && git push origin v0.1.0`) to also publish a GitHub Release
+# with both attached. The macOS disk image (packaging/macos) is off for now.
 
 on:
   push:
@@ -35,10 +35,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: git-desktop-rs.exe
-          # One app for Apple silicon and Intel; build-dmg.sh builds both.
-          - os: macos-latest
-            target: universal-apple-darwin
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          # Off to save runner minutes. Uncomment to build the macOS disk image
+          # again: one app for Apple silicon and Intel; build-dmg.sh builds both.
+          # - os: macos-latest
+          #   target: universal-apple-darwin
+          #   rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
     steps:
       # The repository uses SHA-256 object ids. actions/checkout always creates
       # a SHA-1 repository and can't fetch it, so check out by hand.

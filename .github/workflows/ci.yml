@@ -64,8 +64,10 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked --config "profile.dev.package.'*'.opt-level=0"
 
+  # Off to save runner minutes. Delete the `if` line to turn it back on.
   test-macos:
     name: Test (macOS)
+    if: false
     runs-on: macos-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only

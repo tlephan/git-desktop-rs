@@ -41,10 +41,9 @@ Download the file for your system from the
 [latest release](https://github.com/tlephan/git-desktop-rs/releases/latest):
 
 - **Windows:** run `git-desktop-rs-<version>-setup.exe`.
-- **macOS 11 or newer** (Apple silicon and Intel): open
-  `git-desktop-rs-<version>-macos-universal.dmg` and drag **Git Desktop RS** onto
-  **Applications**. The app is not notarized by Apple, so macOS blocks the first launch: try to
-  open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+- **macOS 11 or newer** (Apple silicon and Intel): releases don't include a macOS download for
+  now. [Build the disk image](#build-and-run) yourself, open it and drag **Git Desktop RS** onto
+  **Applications**.
 - **Linux:** unpack `git-desktop-rs-<version>-x86_64-unknown-linux-gnu.tar.gz` and run
   `git-desktop-rs`.
 
@@ -113,8 +112,7 @@ To build the installer locally, run `iscc` after a release build (the script's h
 lists the arguments).
 
 **macOS:** building needs the Xcode Command Line Tools (`xcode-select --install`), which also
-include git. Releases ship a disk image with one app for Apple silicon and Intel. To build it
-locally:
+include git. To build a disk image with one app for Apple silicon and Intel:
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
