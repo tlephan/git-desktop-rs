@@ -307,7 +307,7 @@ pub fn discard_changes(repo: &Repo, files: &[WorkingDirectoryFileChange], move_t
     for file in files {
         let full = repo.workdir.join(file.path());
         if file.status().kind != AppFileStatusKind::Deleted && !is_submodule(file.path()) {
-            let trashed = move_to_trash && trash::delete(&full).is_ok();
+            let trashed = move_to_trash && crate::misc::move_to_trash(&full).is_ok();
             if !trashed && file.status().kind == AppFileStatusKind::Untracked {
                 remove_path(&full)?;
             }

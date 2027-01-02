@@ -24,6 +24,7 @@ cargo clippy --workspace --all-targets        # don't add new warnings
 
 - **Windows:** build from a VS Developer prompt, or after running `vcvars64.bat` (Build Tools 2022). The CRT is linked statically (`.cargo/config.toml`).
 - **Windows:** a running `git-desktop-rs.exe` locks the file and the build fails with "Access is denied". Ask the user to close the app; don't kill it.
+- **macOS:** needs the Xcode Command Line Tools. `packaging/macos/build-dmg.sh` builds the universal app and its `.dmg` into `dist/`.
 - **Linux:** needs the X11/Wayland dev packages (`libxkbcommon-dev`, `libwayland-dev`, xcb).
 
 ## Conventions
@@ -32,6 +33,8 @@ cargo clippy --workspace --all-targets        # don't add new warnings
 - **Threading:** never run git on the UI thread. Queue a `Job` on the repo's `Queue::Read` or `Queue::Write` worker. It returns an `Update` closure, which is applied to `AppStore` on the UI thread.
 - **Icons:** SVGs in `crates/gd-app/assets/icons`, used through `crate::icons`. Never use emoji or symbol characters. `tests/glyphs.rs` fails on any non-ASCII character outside a short punctuation allow-list.
 - **Colors:** take them from `theme::Palette::current(ctx)`. Global spacing is set in `theme::apply`.
+- **Shortcuts:** write labels with the Windows names (`Ctrl+Shift+N`) and show them through `widgets::shortcut_label`, which renames the keys on macOS.
+- **Trash:** use `gd_git::misc::move_to_trash`, not the `trash` crate directly. Its default on macOS needs permission to automate Finder.
 - **Virtualised lists:** use `crate::widgets::show_rows`, not `ScrollArea::show_rows` directly. The theme's vertical item spacing would leave an empty band at the bottom of the list.
 - **Accessibility:** custom widgets expose AccessKit labels. Keep them on new widgets.
 - **Security:** credentials stay in memory only. The askpass helper answers prompts only for the origin the credentials were entered for (`gd-git/src/askpass.rs`). Don't weaken this.
@@ -39,8 +42,8 @@ cargo clippy --workspace --all-targets        # don't add new warnings
 
 ## CI
 
-- `.github/workflows/ci.yml`: build and test on Linux, plus clippy and an MSRV check. Runs on pushes to `main` and on pull requests.
-- `.github/workflows/build.yml`: Linux release binary. A `v*` tag also publishes a GitHub Release.
+- `.github/workflows/ci.yml`: build and test on Linux and macOS, plus clippy and an MSRV check. Runs on pushes to `main` and on pull requests.
+- `.github/workflows/build.yml`: Windows installer, macOS disk image and Linux release binary. A `v*` tag also publishes a GitHub Release.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the crates, threads and data flow fit together.
 

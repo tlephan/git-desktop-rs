@@ -284,7 +284,7 @@ pub fn remove(ctx: &egui::Context, store: &mut AppStore, repo_id: u64, trash: &m
         ui.label(format!("Are you sure you want to remove the repository \"{name}\" from git-desktop-rs?"));
         ui.label(egui::RichText::new("The repository will be removed from the app, but its files stay on disk unless you choose otherwise.").small().color(p.text_secondary));
         ui.add_space(6.0);
-        ui.checkbox(trash, "Also move this repository to the Recycle Bin");
+        ui.checkbox(trash, format!("Also move this repository to the {}", gd_core::integrations::trash_name()));
         footer(ui, |ui| {
             let btn = egui::Button::new(egui::RichText::new("Remove").color(egui::Color32::WHITE)).fill(p.error);
             if ui.add(btn).clicked() {

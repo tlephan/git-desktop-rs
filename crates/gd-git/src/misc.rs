@@ -34,6 +34,27 @@ pub fn create_initial_commit(repo: &Repo, message: &str) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// Trash
+// ---------------------------------------------------------------------------
+
+/// Move a file or folder to the Recycle Bin or Trash.
+///
+/// On macOS the `trash` crate asks Finder to do it by default, which needs the
+/// user's permission to automate Finder and fails once that is denied. Use the
+/// system call, which needs no permission.
+pub fn move_to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::new();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    trash::delete(path)
+}
+
+// ---------------------------------------------------------------------------
 // .gitignore
 // ---------------------------------------------------------------------------
 

@@ -631,7 +631,7 @@ impl AppStore {
         if move_to_trash {
             if let Some(p) = path {
                 self.run_detached(move || {
-                    let res = trash::delete(&p);
+                    let res = gd_git::misc::move_to_trash(&p);
                     Box::new(move |s: &mut AppStore| {
                         if let Err(e) = res {
                             s.push_error("Could not move repository to trash", &e.to_string());

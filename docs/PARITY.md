@@ -18,7 +18,7 @@ analytics. Everything else is in scope for parity.
 | Desktop | git-desktop-rs | Status | Notes |
 |---|---|---|---|
 | `main-process/main.ts`, `app-window.ts` | `gd-app/src/main.rs` (eframe) | ✅ | Single native process; window size and position persisted by eframe |
-| `main-process/menu/*` | `gd-app/src/app.rs` (`menu_bar`, `run_menu_action`, `handle_shortcuts`) | ✅ | Same menu structure and accelerators (Windows layout) |
+| `main-process/menu/*` | `gd-app/src/app.rs` (`menu_bar`, `run_menu_action`, `handle_shortcuts`) | ✅ | Same menu structure and accelerators (Windows layout). On macOS the menus stay in the window, with Cmd for Ctrl |
 | `main-process/squirrel-updater.ts`, `ui/installing-update`, `ui/release-notes` | – | ⬜ | No auto-updater |
 | `main-process/exception-reporting.ts`, `lib/stats/*`, `crash/*` | – | 🚫 | Telemetry. Worker panics are caught and shown as an error dialog (`gd-core/src/worker.rs`) |
 | `ui/dispatcher/dispatcher.ts` | `gd-core/src/store.rs` (`AppStore` methods) | ✅ | Actions run on per-repo read/write worker threads |

@@ -447,6 +447,7 @@ fn commit_form(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
         .fill(p.accent)
         .stroke(egui::Stroke::NONE)
         .min_size(egui::vec2(ui.available_width(), 32.0));
+    let commit_shortcut = widgets::shortcut_label("Ctrl+Enter");
     let hover = if !has_summary {
         "Enter a commit summary"
     } else if included == 0 && !st.changes.amend {
@@ -454,7 +455,7 @@ fn commit_form(ui: &mut Ui, store: &mut AppStore, uis: &mut UiState, id: u64) {
     } else if unresolved > 0 {
         "Resolve all conflicts before committing"
     } else {
-        "Ctrl+Enter"
+        &commit_shortcut
     };
     if ui.add_enabled(can_commit, btn).on_hover_text(hover).on_disabled_hover_text(hover).clicked() || (commit_now && can_commit) {
         uis.defer(move |s, _| s.commit(id));

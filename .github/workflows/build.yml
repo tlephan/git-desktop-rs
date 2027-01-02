@@ -1,9 +1,9 @@
 name: Build
 
-# Release builds: a Windows installer (Inno Setup, packaging/windows) and a
-# Linux archive. Run it by hand from the Actions tab, or push a `v*` tag
-# (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to also publish a GitHub
-# Release with both attached.
+# Release builds: a Windows installer (Inno Setup, packaging/windows), a macOS
+# disk image (packaging/macos) and a Linux archive. Run it by hand from the
+# Actions tab, or push a `v*` tag (e.g. `git tag v0.1.0 && git push origin
+# v0.1.0`) to also publish a GitHub Release with all of them attached.
 
 on:
   push:
@@ -35,6 +35,10 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: git-desktop-rs.exe
+          # One app for Apple silicon and Intel; build-dmg.sh builds both.
+          - os: macos-latest
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
     steps:
       # The repository uses SHA-256 object ids. actions/checkout always creates
       # a SHA-1 repository and can't fetch it, so check out by hand.
@@ -44,7 +48,7 @@ jobs:
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
 
@@ -56,13 +60,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust-targets || matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
       - name: Build release binary
+        if: runner.os != 'macOS'
         run: cargo build -p gd-app --release --locked --target ${{ matrix.target }}
 
       - name: Package (Linux archive)
@@ -89,6 +94,13 @@ jobs:
             "-DIconPath=$(cygpath -aw "$icon")" \
             "-DOutDir=$(cygpath -aw dist)" \
             packaging/windows/git-desktop-rs.iss
+
+      - name: Build and package (macOS disk image)
+        if: runner.os == 'macOS'
+        run: |
+          version=
+          [ "${GITHUB_REF_TYPE}" = tag ] && version="${GITHUB_REF_NAME#v}"
+          packaging/macos/build-dmg.sh $version
 
       - uses: actions/upload-artifact@v4
         with:

@@ -6,8 +6,10 @@
 //! `logo-dark.svg` are vector copies of this drawing.
 //!
 //! Plain std, no egui: `build.rs` includes this file too, to write the
-//! Windows `.ico` embedded in the executable, so the window icon and the
-//! file icon in Explorer come from the same drawing.
+//! Windows `.ico` embedded in the executable, and so does
+//! `examples/macos_iconset.rs`, for the icon of the macOS app bundle. The
+//! window icon and the file icon in Explorer, Finder and the Dock come from
+//! the same drawing.
 
 /// Colour scheme of the gear icon.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,6 +18,44 @@ pub enum Style {
     Dark,
     /// Rust-orange gear, charcoal face, white glyph.
     Rust,
+}
+
+/// The macOS app icon: the rust-orange gear on a light rounded square, as
+/// straight RGBA. Sizes follow Apple's icon grid (an 824 px plate with 185 px
+/// corners on a 1024 px canvas); macOS puts icons of any other shape on a grey
+/// plate of its own.
+pub fn render_macos(size: u32) -> Vec<u8> {
+    let s = size as f32;
+    let half = 412.0 / 1024.0 * s;
+    let corner = 185.4 / 1024.0 * s;
+    let gear = (0.66 * s).round() as u32;
+    let inset = (size - gear) / 2;
+    let gear_px = render_style(gear, Style::Rust);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let (dx, dy) = ((x as f32 + 0.5 - s / 2.0).abs() - half + corner, (y as f32 + 0.5 - s / 2.0).abs() - half + corner);
+            let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - corner;
+            let plate = (0.5 - d).clamp(0.0, 1.0);
+            if plate <= 0.0 {
+                continue;
+            }
+            // White at the top to light grey at the bottom, the gear over it.
+            let base = 255.0 - 27.0 * y as f32 / s;
+            let mut col = [base, base, base + 2.0];
+            if (inset..inset + gear).contains(&x) && (inset..inset + gear).contains(&y) {
+                let g = (((y - inset) * gear + x - inset) * 4) as usize;
+                let a = gear_px[g + 3] as f32 / 255.0;
+                col = [0, 1, 2].map(|i| col[i] + (gear_px[g + i] as f32 - col[i]) * a);
+            }
+            let i = ((y * size + x) * 4) as usize;
+            for (out, c) in rgba[i..i + 3].iter_mut().zip(col) {
+                *out = c.round() as u8;
+            }
+            rgba[i + 3] = (plate * 255.0).round() as u8;
+        }
+    }
+    rgba
 }
 
 /// Renders `style` at `size` x `size` pixels as straight (not premultiplied)

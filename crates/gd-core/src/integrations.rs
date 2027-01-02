@@ -21,7 +21,8 @@ struct EditorSpec {
     /// Install locations relative to well-known roots (Windows).
     #[allow(dead_code)]
     windows_paths: &'static [&'static str],
-    /// macOS application bundles.
+    /// macOS application bundles. Also looked up in `~/Applications`, where
+    /// JetBrains Toolbox and per-user installs put them.
     #[allow(dead_code)]
     mac_apps: &'static [&'static str],
 }
@@ -119,6 +120,51 @@ const EDITORS: &[EditorSpec] = &[
     },
 ];
 
+/// Give the app the PATH a terminal would have when it was started from
+/// Finder, the Dock or Spotlight. launchd starts those with only the system
+/// folders, so Homebrew's git, git-lfs, credential helpers, editors and the
+/// tools hooks call would not be found. Port of `updateEnvironmentForProcess`
+/// from `lib/shell.ts`, without running the user's shell (slow at startup).
+///
+/// Call it first thing in `main`, before any other thread reads the
+/// environment.
+#[cfg(target_os = "macos")]
+pub fn use_terminal_path() {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut listed = std::fs::read_to_string("/etc/paths").unwrap_or_default();
+    let mut extra: Vec<PathBuf> = std::fs::read_dir("/etc/paths.d").map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    extra.sort();
+    for file in extra {
+        listed.push('\n');
+        listed.push_str(&std::fs::read_to_string(file).unwrap_or_default());
+    }
+    if let Some(path) = terminal_path(&current, &listed, |d| d.is_dir()) {
+        std::env::set_var("PATH", path);
+    }
+}
+
+/// The PATH for [`use_terminal_path`]: Homebrew and MacPorts first, as their
+/// shell setup does, then the folders listed in `/etc/paths` and
+/// `/etc/paths.d` (`listed`, one per line). `None` when `current` already has
+/// a folder that launchd doesn't set: it came from a terminal or the user.
+#[cfg(target_os = "macos")]
+fn terminal_path(current: &std::ffi::OsStr, listed: &str, exists: impl Fn(&Path) -> bool) -> Option<std::ffi::OsString> {
+    const LAUNCHD: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    const PACKAGE_MANAGERS: [&str; 4] = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/opt/local/bin", "/opt/local/sbin"];
+    let current: Vec<PathBuf> = std::env::split_paths(current).filter(|d| !d.as_os_str().is_empty()).collect();
+    if current.iter().any(|d| !LAUNCHD.iter().any(|l| d == Path::new(l))) {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let listed = listed.lines().map(str::trim).filter(|l| l.starts_with('/'));
+    for dir in PACKAGE_MANAGERS.into_iter().chain(listed).map(PathBuf::from).filter(|d| exists(d)).chain(current) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 /// Look up an executable on PATH (honouring PATHEXT on Windows).
 pub fn which(command: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -173,10 +219,12 @@ pub fn find_editors() -> Vec<FoundEditor> {
         }
         #[cfg(target_os = "macos")]
         {
-            if let Some(app) = spec.mac_apps.iter().find(|a| Path::new(a).exists()) {
+            let home = dirs::home_dir();
+            let installed = |app: &&str| [Some(PathBuf::from(app)), home.as_ref().map(|h| h.join(app.trim_start_matches('/')))].into_iter().flatten().find(|p| p.exists());
+            if let Some(app) = spec.mac_apps.iter().find_map(installed) {
                 found.push(FoundEditor {
                     name: spec.name.into(),
-                    path: PathBuf::from(app),
+                    path: app,
                     uses_shell: false,
                 });
                 continue;
@@ -454,13 +502,34 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "url", "reg", "cpl", "jar", "appref-ms", "application", "settingcontent-ms", "library-ms", "scf", "inf", "gadget", "diagcab",
 ];
 
+/// The same for macOS. Terminal runs shell scripts and is also the default
+/// program for several script types; the `*loc` files are shortcuts that can
+/// point at a program.
+const MAC_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "app", "command", "tool", "terminal", "term", "pkg", "mpkg", "workflow", "action", "scpt", "scptd", "applescript", "jar", "sh", "bash", "zsh", "csh",
+    "tcsh", "ksh", "fish", "pl", "py", "rb", "prefpane", "fileloc", "inetloc",
+];
+
+/// Whether macOS treats `path` as a program because of its executable bit:
+/// Terminal runs such a file when it has no extension.
+#[cfg(target_os = "macos")]
+fn is_unix_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.extension().is_none() && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_unix_executable(_: &Path) -> bool {
+    false
+}
+
 /// Whether opening `path` with its default program would run code.
 pub fn is_executable_file(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if cfg!(windows) {
         EXECUTABLE_EXTENSIONS.contains(&ext.as_str())
     } else if cfg!(target_os = "macos") {
-        matches!(ext.as_str(), "app" | "command" | "tool" | "terminal" | "pkg" | "mpkg" | "workflow" | "scpt" | "jar")
+        MAC_EXECUTABLE_EXTENSIONS.contains(&ext.as_str()) || is_unix_executable(path)
     } else {
         matches!(ext.as_str(), "desktop" | "sh" | "run" | "appimage" | "jar")
     }
@@ -494,6 +563,15 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
     open::that(url)
 }
 
+/// The name of the place deleted files go to, for labels.
+pub fn trash_name() -> &'static str {
+    if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    }
+}
+
 /// The name of the platform's file manager, for menu labels.
 pub fn file_manager_name() -> &'static str {
     if cfg!(windows) {
@@ -520,6 +598,30 @@ mod tests {
             assert!(is_executable_file(Path::new("README.txt.lnk")));
             assert!(open_with_default_app(Path::new("x.bat")).is_err());
         }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(is_executable_file(Path::new("tools/Run.COMMAND")));
+            assert!(is_executable_file(Path::new("build.sh")));
+            assert!(open_with_default_app(Path::new("x.zsh")).is_err());
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("LICENSE");
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            assert!(!is_executable_file(&file));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(is_executable_file(&file));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_launch_gets_the_terminal_path() {
+        let listed = "/usr/local/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n\n/usr/local/share/dotnet\n~/.dotnet/tools\n/not/there";
+        let exists = |d: &Path| d != Path::new("/not/there") && !d.starts_with("/opt/local");
+        let path = terminal_path("/usr/bin:/bin:/usr/sbin:/sbin".as_ref(), listed, exists).unwrap();
+        assert_eq!(path, "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/share/dotnet");
+        // Started from a terminal, or with a PATH the user set: left alone.
+        assert_eq!(terminal_path("/Users/me/bin:/usr/bin:/bin".as_ref(), listed, exists), None);
     }
 
     #[test]

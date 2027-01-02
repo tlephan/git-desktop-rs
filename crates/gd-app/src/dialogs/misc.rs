@@ -369,7 +369,7 @@ pub fn confirm(ctx: &egui::Context, store: &mut AppStore, c: &mut Confirm) -> bo
             let n = files.len();
             (
                 if *all { "Confirm discard all changes".into() } else { "Confirm discard changes".into() },
-                if n == 1 { format!("Are you sure you want to discard all changes to:\n\n{}", files[0].path()) } else { format!("Are you sure you want to discard all {} changes?", n) } + "\n\nChanges can be restored by retrieving them from the Recycle Bin.",
+                if n == 1 { format!("Are you sure you want to discard all changes to:\n\n{}", files[0].path()) } else { format!("Are you sure you want to discard all {} changes?", n) } + &format!("\n\nChanges can be restored by retrieving them from the {}.", gd_core::integrations::trash_name()),
                 if *all { "Discard all changes".into() } else { "Discard changes".into() },
                 true,
             )

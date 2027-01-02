@@ -10,7 +10,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
 use crate::tabs;
 use crate::toolbar;
-use crate::widgets::empty_header;
+use crate::widgets::{empty_header, shortcut_label};
 use egui::{Key, KeyboardShortcut, Modifiers};
 use gd_core::{AppStore, Notice, RepoLoadState, RepositorySection};
 use gd_models::*;
@@ -60,7 +60,6 @@ pub struct UiState {
     pub show_compare_list: bool,
     title: String,
     applied_theme: Option<(ApplicationTheme, u32)>,
-    fullscreen: bool,
     geometry_checked: bool,
     /// Boot milestones already logged: first frame, repository ready.
     boot_logged: (bool, bool),
@@ -160,7 +159,18 @@ pub fn app_title() -> String {
 
 /// The window and taskbar icon, drawn at 256 px (eframe scales it down per
 /// DPI). The same drawing is embedded in the Windows .exe by `build.rs`.
+///
+/// On macOS this is the Dock icon. Inside the .app it is left empty, which
+/// makes eframe keep the bundle's own icon (`packaging/macos`).
 pub fn app_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        let bundled = std::env::current_exe().is_ok_and(|p| p.parent().is_some_and(|d| d.ends_with("Contents/MacOS")));
+        if bundled {
+            return egui::IconData::default();
+        }
+        const SIZE: u32 = 512;
+        return egui::IconData { rgba: crate::app_icon::render_macos(SIZE), width: SIZE, height: SIZE };
+    }
     icon_data(crate::app_icon::Style::Rust)
 }
 
@@ -171,9 +181,13 @@ fn icon_data(style: crate::app_icon::Style) -> egui::IconData {
 
 /// Shows the dark icon in the title bar and taskbar while the app is in its
 /// dark theme (including System when the OS is dark), and the rust-orange one
-/// otherwise. The window starts with the orange icon from `app_icon`.
+/// otherwise. The window starts with the orange icon from `app_icon`. macOS
+/// windows have no icon.
 fn sync_window_icon(ctx: &egui::Context) {
     use std::sync::atomic::{AtomicBool, Ordering};
+    if cfg!(target_os = "macos") {
+        return;
+    }
     static SHOWING_DARK: AtomicBool = AtomicBool::new(false);
     let dark = ctx.theme() == egui::Theme::Dark;
     if SHOWING_DARK.swap(dark, Ordering::Relaxed) != dark {
@@ -433,11 +447,12 @@ impl GitDesktopApp {
         if pressed(ca, Key::W) {
             actions.push(MenuAction::WorktreeList);
         }
-        // Tabs, browser style. Shift first, as above.
-        if pressed(cs, Key::Tab) || pressed(c, Key::PageUp) {
+        // Tabs, browser style. Shift first, as above. Tab and the backtick
+        // below use Ctrl on macOS too: the system owns Cmd+Tab and Cmd+`.
+        if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || pressed(c, Key::PageUp) {
             actions.push(MenuAction::PreviousTab);
         }
-        if pressed(c, Key::Tab) || pressed(c, Key::PageDown) {
+        if pressed(Modifiers::CTRL, Key::Tab) || pressed(c, Key::PageDown) {
             actions.push(MenuAction::NextTab);
         }
         // consume_shortcut ignores an extra Alt, and AltGr arrives as Ctrl+Alt
@@ -459,7 +474,6 @@ impl GitDesktopApp {
             (Key::W, MenuAction::CloseTab),
             (Key::B, MenuAction::BranchList),
             (Key::P, MenuAction::Push),
-            (Key::Backtick, MenuAction::OpenInShell),
             (Key::Plus, MenuAction::ZoomIn),
             (Key::Equals, MenuAction::ZoomIn),
             (Key::Minus, MenuAction::ZoomOut),
@@ -470,13 +484,17 @@ impl GitDesktopApp {
                 actions.push(a);
             }
         }
-        if pressed(Modifiers::NONE, Key::F11) {
+        if !alt && pressed(Modifiers::CTRL, Key::Backtick) {
+            actions.push(MenuAction::OpenInShell);
+        }
+        // macOS shows the desktop on F11; its full screen shortcut is Ctrl+Cmd+F.
+        let full_screen = if cfg!(target_os = "macos") { (Modifiers::MAC_CMD | Modifiers::CTRL, Key::F) } else { (Modifiers::NONE, Key::F11) };
+        if pressed(full_screen.0, full_screen.1) {
             actions.push(MenuAction::ToggleFullScreen);
         }
         for a in actions {
             if a == MenuAction::ToggleFullScreen {
-                self.ui.fullscreen = !self.ui.fullscreen;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.ui.fullscreen));
+                toggle_full_screen(ctx);
             } else {
                 run_menu_action(ctx, &mut self.store, &mut self.ui, a);
             }
@@ -609,7 +627,7 @@ fn blank_slate(ui: &mut egui::Ui, uis: &mut UiState) {
             (Icon::Download, "Clone a repository", "Copy a repository from a URL", "Ctrl+Shift+O", MenuAction::Clone),
             (Icon::Folder, "Add an existing repository", "Open a repository already on your hard drive", "Ctrl+O", MenuAction::AddRepository),
         ] {
-            if action_card(ui, icon, title, desc, shortcut, w).clicked() {
+            if action_card(ui, icon, title, desc, &shortcut_label(shortcut), w).clicked() {
                 let ctx = ctx.clone();
                 uis.defer(move |s, u| run_menu_action(&ctx, s, u, action));
             }
@@ -753,8 +771,15 @@ pub enum MenuAction {
     OpenDataDir,
 }
 
+/// Asks the window for its state instead of remembering it: the green button
+/// in the macOS title bar also enters and leaves full screen.
+fn toggle_full_screen(ctx: &egui::Context) {
+    let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+}
+
 fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
-    let btn = egui::Button::new(label).shortcut_text(shortcut);
+    let btn = egui::Button::new(label).shortcut_text(shortcut_label(shortcut));
     let clicked = ui.add_enabled(enabled, btn).clicked();
     if clicked {
         ui.close();
@@ -783,7 +808,8 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
         ui.separator();
         a(item(ui, "Options…", "Ctrl+,", true), MenuAction::Preferences);
         ui.separator();
-        a(item(ui, "Exit", "Alt+F4", true), MenuAction::Exit);
+        let (exit, shortcut) = if cfg!(target_os = "macos") { ("Quit", "Cmd+Q") } else { ("Exit", "Alt+F4") };
+        a(item(ui, exit, shortcut, true), MenuAction::Exit);
     });
     ui.menu_button("View", |ui| {
         a(item(ui, "Changes", "Ctrl+1", has_repo), MenuAction::ShowChanges);
@@ -800,7 +826,7 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
         ui.separator();
         a(item(ui, "Show stashed changes", "", has_stash), MenuAction::ShowStash);
         ui.separator();
-        a(item(ui, "Toggle full screen", "F11", true), MenuAction::ToggleFullScreen);
+        a(item(ui, "Toggle full screen", if cfg!(target_os = "macos") { "Ctrl+Cmd+F" } else { "F11" }, true), MenuAction::ToggleFullScreen);
         a(item(ui, "Reset zoom", "Ctrl+0", true), MenuAction::ZoomReset);
         a(item(ui, "Zoom in", "Ctrl+=", true), MenuAction::ZoomIn);
         a(item(ui, "Zoom out", "Ctrl+-", true), MenuAction::ZoomOut);
@@ -843,8 +869,7 @@ fn menu_bar(ui: &mut egui::Ui, store: &mut AppStore, uis: &mut UiState) {
     if let Some(act) = action {
         let ctx = ui.ctx().clone();
         if act == MenuAction::ToggleFullScreen {
-            uis.fullscreen = !uis.fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(uis.fullscreen));
+            toggle_full_screen(&ctx);
         } else {
             uis.defer(move |s, u| run_menu_action(&ctx, s, u, act));
         }

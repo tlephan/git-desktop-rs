@@ -30,8 +30,12 @@ work with branches. You don't need a GitHub account.
   terminal to check.
 - **Set your name and email.** The first time you open **File > Options > Git**, enter the
   name and email your commits will carry. They are saved to your global git config.
-- **Start the app** by running `git-desktop-rs.exe` on Windows or `git-desktop-rs` on macOS and
-  Linux. To open a folder straight away, pass its path: `git-desktop-rs C:\code\my-project`.
+- **Start the app** from the Start menu on Windows or from Applications on macOS, or run
+  `git-desktop-rs` on Linux. To open a folder straight away, pass its path:
+  `git-desktop-rs C:\code\my-project`.
+- **The first time on macOS**, the system blocks the app because it is not notarized by Apple.
+  Try to open it once, then go to **System Settings > Privacy & Security** and click **Open
+  Anyway**.
 
 Signing in to remotes uses the credential helpers you already have, such as Git Credential
 Manager or an SSH agent. If an HTTPS remote still needs a password, the app asks for one. It
@@ -260,7 +264,9 @@ name and email, are in **Repository > Repository settings…**.
 
 ## 12. Keyboard shortcuts
 
-On macOS, use Cmd where this table says Ctrl.
+On macOS, use Cmd where this table says Ctrl, Option for Alt and Delete for Backspace. Three
+shortcuts differ: open in terminal is Ctrl+`, next and previous tab are Ctrl+Tab and
+Ctrl+Shift+Tab, and full screen is Ctrl+Cmd+F.
 
 | Action | Shortcut |
 |---|---|
@@ -286,6 +292,7 @@ On macOS, use Cmd where this table says Ctrl.
 | "git not found", or the app can't open repositories | Install Git 2.38 or newer and make sure it is on `PATH`. To use a specific git executable, set the `GIT_DESKTOP_GIT` environment variable to its path. |
 | Merge previews don't appear | Your git is older than 2.38. Update it. |
 | Push or pull asks for a password every time | Set up a credential helper (for example Git Credential Manager) or use SSH keys. The app only remembers passwords until it closes. |
+| On macOS, a git hook fails with "command not found" | Apps started from Finder don't get the `PATH` from your shell profile. Start the app from a terminal: `"/Applications/Git Desktop RS.app/Contents/MacOS/git-desktop-rs"`. |
 | Your editor or terminal isn't listed | In **Options > Integrations**, choose **Custom…** and enter its command. |
 | The file list doesn't update | The app watches the folder for changes. Switching tabs or pressing Fetch also refreshes it. |
 | You want to reset the app or back up its settings | **Help > Show app data folder** opens the folder where repositories and preferences are stored: `%APPDATA%\git-desktop-rs` on Windows, `~/.config/git-desktop-rs` on Linux, `~/Library/Application Support/git-desktop-rs` on macOS. Close the app before you edit or delete files there. |
