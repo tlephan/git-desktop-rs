@@ -89,7 +89,9 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "${GITHUB_REF_TYPE}" = tag ] && version="${GITHUB_REF_NAME#v}"
           # The .ico build.rs generated for the exe; newest wins if the cache kept old ones.
-          icon=$(ls -t target/${{ matrix.target }}/release/build/gd-app-*/out/app.ico | head -1)
+          # Newer cargo writes it to build/gd-app/<hash>/out, older ones to build/gd-app-<hash>/out.
+          icon=$(find target/${{ matrix.target }}/release/build -path '*/gd-app*/out/app.ico' -exec ls -t {} + | head -1)
+          [ -n "$icon" ] || { echo "::error::app.ico not found in the build output"; exit 1; }
           "$iscc" -Qp "-DAppVersion=$version" \
             "-DExePath=$(cygpath -aw "target/${{ matrix.target }}/release/${{ matrix.bin }}")" \
             "-DIconPath=$(cygpath -aw "$icon")" \

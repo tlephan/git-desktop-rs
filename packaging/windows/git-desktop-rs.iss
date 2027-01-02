@@ -10,7 +10,7 @@
 ;        /DIconPath=<path to app.ico> /DOutDir=dist packaging\windows\git-desktop-rs.iss
 ;
 ; IconPath is the .ico that crates/gd-app/build.rs writes into its OUT_DIR
-; (target\release\build\gd-app-*\out\app.ico).
+; (target\release\build\gd-app\<hash>\out\app.ico, or gd-app-<hash>\out with older cargo).
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
