@@ -41,9 +41,11 @@ Download the file for your system from the
 [latest release](https://github.com/tlephan/git-desktop-rs/releases/latest):
 
 - **Windows:** run `git-desktop-rs-<version>-setup.exe`.
-- **macOS 11 or newer** (Apple silicon and Intel): releases don't include a macOS download for
-  now. [Build the disk image](#build-and-run) yourself, open it and drag **Git Desktop RS** onto
-  **Applications**.
+- **macOS 11 or newer** (Apple silicon and Intel): open
+  `git-desktop-rs-<version>-macos-universal.dmg` and drag **Git Desktop RS** onto
+  **Applications**. The app is not notarized by Apple, so macOS blocks the first launch: try to
+  open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+  If a release has no `.dmg`, [build it yourself](#build-and-run).
 - **Linux:** unpack `git-desktop-rs-<version>-x86_64-unknown-linux-gnu.tar.gz` and run
   `git-desktop-rs`.
 

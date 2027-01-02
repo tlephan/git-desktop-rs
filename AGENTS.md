@@ -43,7 +43,7 @@ cargo clippy --workspace --all-targets        # don't add new warnings
 ## CI
 
 - `.github/workflows/ci.yml`: build and test on Linux, plus clippy and an MSRV check. The macOS test job is turned off to save runner minutes, so run the tests on a Mac by hand. Runs on pushes to `main` and on pull requests.
-- `.github/workflows/build.yml`: Windows installer and Linux release binary. The macOS disk image is turned off there; build it with `packaging/macos/build-dmg.sh`. A `v*` tag also publishes a GitHub Release.
+- `.github/workflows/build.yml`: Windows installer and Linux release binary. The macOS disk image is turned off there; build it with `packaging/macos/build-dmg.sh` and attach it to the release by hand. A `v*` tag also publishes a GitHub Release.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the crates, threads and data flow fit together.
 
